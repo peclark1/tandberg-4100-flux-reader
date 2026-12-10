@@ -48,3 +48,22 @@ python3 -m qicflux run read.bin --samplerate 24e6 --channel 0 --edges rising --f
 1. Capture a whole short file (30–60 s) and compare the decoded `fixed.bin` with the original by sha256.
 2. Try a QIC-525 tape (cell 417 ns = 10 samples at 24 MHz; RPLSTST grid would be 104 ns if it scales).
 3. Add pin 10 as an aux "drive verdict" channel in reports.
+
+## Second capture — 2 MB known file (2026-12-10, `full.bin`, 60 s, 24 MHz)
+
+Test: `test2m.bin` (2,097,152 random bytes) written in 512-byte fixed blocks + 2 filemarks; read back with
+`dd bs=10240` while capturing (capture started after the read began, so blocks 1–1368 were missed).
+
+| Check | Result |
+| --- | --- |
+| Drive's own read (`readback.bin`) vs original | **identical** (sha256 8a5d8f6e…), no dd errors, 27.2 s, 77 kB/s |
+| Flux decode coverage | blocks 1369–4096 (file offset 700,416 → end) + filemarks at 4097, 4098; none missing |
+| Flux decode, CRC-good records (2,727) vs original | **all byte-exact** |
+| Block 3865 | physical dropout; drive retried 5 passes (back to block 3800 each time) and succeeded on pass 5 |
+| Flux decode of 3865 | CRC-bad on every pass (bit slip at the dropout); 5-pass slip repair + vote: **508/512 bytes correct**, 4 wrong bytes inside the 13-byte zone (136–148) |
+
+Lessons:
+- The drive's own retries give extra flux passes for free (Mode A works as designed).
+- The drive's separator rode through the dropout on pass 5 where qicflux slipped a bit: next decoder improvement
+  is a phase-tracking (flywheel) PLL that holds through short dropouts, with block 3865 as the regression case.
+- Start the capture before the rewind and use a 90 s window.
