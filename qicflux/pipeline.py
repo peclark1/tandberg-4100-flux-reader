@@ -10,7 +10,25 @@ from . import formats as F
 from .blocks import BlockDecoder, find_markers
 from .pll import recover, estimate_cell
 
-CARRY_TRANSITIONS = 20000   # > one QIC-525 block (10.3 kbit -> ~6.5k transitions)
+CARRY_TRANSITIONS = 20000
+
+
+def robust_cell(t: np.ndarray, nominal: float, windows: int = 24, n: int = 20000) -> float:
+    """Median of per-window 1T estimates seeded with the nominal cell, so run-in noise, tape
+    acceleration or erased stretches at the start of a capture cannot skew the estimate."""
+    d = np.diff(t).astype(float)
+    ests = []
+    for st in np.linspace(0, max(0, len(d) - n), windows).astype(int):
+        seg = d[st:st + n]
+        try:
+            c = estimate_cell(seg, nominal)
+        except ValueError:
+            continue
+        k = np.rint(seg / c)
+        fit = np.mean((k >= 1) & (k <= 3) & (np.abs(seg / c - k) < 0.25))
+        if 0.75 * nominal < c < 1.25 * nominal and fit > 0.8:
+            ests.append(c)
+    return float(np.median(ests)) if ests else estimate_cell(d[:200000], nominal)   # > one QIC-525 block (10.3 kbit -> ~6.5k transitions)
 
 
 def decode_capture(chunks: Iterable, fmt: F.Fmt, capture: str = "", reverse: bool = False,
@@ -46,7 +64,7 @@ def decode_capture(chunks: Iterable, fmt: F.Fmt, capture: str = "", reverse: boo
             break
         if cell is None:
             nominal = fmt.cell_s * tick_hz
-            cell = estimate_cell(np.diff(t[: 200000]).astype(float), nominal)
+            cell = robust_cell(t, nominal)
             log(f"{capture}: bit cell {cell:.2f} ticks = {cell / tick_hz * 1e9:.1f} ns "
                 f"(nominal {fmt.name} {nominal / tick_hz * 1e9:.1f} ns, speed {nominal / cell * 100:.1f} %)")
         bo = recover(t, cell)

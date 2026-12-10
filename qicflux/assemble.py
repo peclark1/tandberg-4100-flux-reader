@@ -43,10 +43,10 @@ def infer_bad_addresses(blocks: List) -> None:
             for n, b in enumerate(run):
                 if p is not None and q is not None and q - p == len(run) + 1:
                     b.addr = p + 1 + n
-                elif p is not None and q is None:
-                    b.addr = p + 1 + n
-                elif q is not None and p is None:
-                    b.addr = q - len(run) + n
+                elif p is not None and q is None and b.addr == p + 1 + n:
+                    pass                                    # one-sided: trust only a self-consistent address
+                elif q is not None and p is None and b.addr == q - len(run) + n:
+                    pass
                 else:
                     b.addr = -1
                 b.notes.append("addr-inferred" if b.addr >= 0 else "addr-unknown")

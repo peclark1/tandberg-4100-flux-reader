@@ -1,0 +1,50 @@
+# First real flux capture — 2026-12-10
+
+**Result: the qicflux decoder recovers CRC-good QIC blocks from the TDC 4100's RPLSTST test output.**
+
+## Setup
+- Drive: TDC 4100 (label TDC 4120), fw 07:08, SCSI ID 2, Linux host, `/dev/nst0`.
+- Analyzer: Saleae Logic clone (FX2, USB 0925:3881) via sigrok `fx2lafw`, 24 MHz, direct USB port.
+- Wiring (Dupont on the rear service header, pins numbered odd = top row, even = bottom row):
+
+| Analyzer | Wire | Pin | Signal (from captures) |
+| --- | --- | --- | --- |
+| D0 | yellow | 5 | **RPLSTST — flux pulses (confirmed)** |
+| D1 | green | 6 | steady high (likely BOOT input — never ground) |
+| D2 | blue | 7 | **RCLK — PLL clock (confirmed)**: free-runs ~934 kHz, locks ~1.15 MHz on QIC-150 data |
+| D3 | purple | 8 | narrow pulse bursts during reads; unidentified |
+| D4 | white | 10 | drive block-sync / data-valid flag: high exactly while good blocks pass |
+| GND | — | 12 | ground |
+| — | — | 9 | no pin (key) |
+
+## Captures
+- `test.bin` (cartridge in, idle) / `test-out.bin` (no cartridge): pins 5, 8 low; 6, 10 high; pin 7 free-running clock.
+- `read.bin` (5 s, `dd` reading a write-protected QIC-120/150 test tape).
+
+## RPLSTST signal character
+- Positive pulses, **417 ns wide** (10 samples), one per flux transition.
+- Pulse positions quantised to a **4.8 MHz grid (208 ns = ¼ bit cell)** — the drive re-times flux in its
+  digital data separator (TDC1018A, 14.4 MHz-class crystal / 3). Timing resolution is therefore ¼ cell, not raw.
+- Some 1-sample glitches (likely crosstalk from RCLK on the adjacent wire); harmless to decoding.
+
+## Decode
+```
+python3 -m qicflux run read.bin --samplerate 24e6 --channel 0 --edges rising --format qic150 -o real150.tap
+```
+- Bit cell 852 ns (nominal 833 ns, tape ~2 % slow), phase RMS ≈ 0.16 cell, CRC variant `preset1` (manual's).
+- Track 0, blocks 1–48 all CRC-good: control blocks at 1, 22, 43; drive rewrites of 8/9, 33/34, 40/41, 47/48
+  seen and de-duplicated.
+- Output 45 × 512-byte records, 0 bad: a ustar header for `fixed.bin` (131,072 bytes, owner peclark) plus the
+  first 22,528 bytes of the file. The drive then decelerated (cell → ~1,010 ns) and repositioned, so the rest
+  of the file was outside the 5 s window.
+
+## Decoder fixes from this capture
+- Initial bit-cell estimate is now the median of per-window estimates (`pipeline.robust_cell`), so the
+  noisy run-in before the first block no longer skews it (was 715 ns, now 852 ns).
+- A CRC-bad block with only one good neighbour gets an address only if its own address field agrees —
+  junk after end-of-data no longer becomes spurious "bad" records.
+
+## Next
+1. Capture a whole short file (30–60 s) and compare the decoded `fixed.bin` with the original by sha256.
+2. Try a QIC-525 tape (cell 417 ns = 10 samples at 24 MHz; RPLSTST grid would be 104 ns if it scales).
+3. Add pin 10 as an aux "drive verdict" channel in reports.
