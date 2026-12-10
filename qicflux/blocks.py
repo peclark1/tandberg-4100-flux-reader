@@ -45,6 +45,9 @@ class Block:
         d = asdict(self)
         d.pop("data")
         d["ctl"] = self.ctl.hex()
+        for k, v in d.items():                      # numpy scalars -> plain Python for JSON
+            if hasattr(v, "item"):
+                d[k] = v.item()
         return d
 
 
@@ -198,7 +201,7 @@ class BlockDecoder:
             b.addr = ((b1 & 0x0F) << 16) | (b2 << 8) | b3
             # Filemark data pattern is invalid GCR, so a filemark block shows many GCR "errors";
             # the CRC is computed over the decoded bytes the writing drive used - accept either way.
-            b.filemark = fm_like or b.btype == F.CN_TD_ECC_FILEMARK
+            b.filemark = bool(fm_like) or b.btype == F.CN_TD_ECC_FILEMARK
             if fm_like:
                 b.notes.append("filemark-pattern")
 
