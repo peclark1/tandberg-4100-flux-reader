@@ -16,6 +16,27 @@ The binary dumps themselves are not committed (vendor firmware / drive-unique ca
 The previously supplied `tdc4100-0801.bin` is a **different image** (product `4200`, rev 08:01, 12.11.96)
 whose CRC does **not** verify (`tools/fwcrc.py`). Do not download it to this drive.
 
+## Backup verification
+
+A second dump (same day) returned byte-identical READ BUFFER ID 6 (firmware) and ID 4 (EEPROM); the firmware
+CRC verifies on both. RAM and register buffers (IDs 1, 2, 3, 5) differ between dumps, as expected for live state.
+Keep the two dumps as the master backup before any firmware or service-port write experiments.
+
+## Mode pages (MODE SENSE(6), defaults confirmed)
+
+| Page | Raw | Meaning |
+| --- | --- | --- |
+| Header | `63 04 10 08`, density `0F`, block length 0 | medium type 04, buffered mode 1, **WP = 0** (cartridge in drive was not write-protected), density 0Fh (QIC-120), variable block |
+| 01h Read-write error recovery | `28 18 … 10` | **TB = 1** (failing block still transferred), EER = 1, PER = 0; **read retries 24**, write retries 16 — ideal for Mode A passive capture (every retry = another flux pass) |
+| 02h Disconnect-reconnect | `10 10 …` | buffer full / empty ratios 16 |
+| 10h Device configuration | `00 00 14 14 00 00 e0 00 38` | write/read buffer ratios 20, block IDs supported, report setmarks, EOD defined, SEW |
+| 11h Medium partition | `01 00 …` | single partition |
+| 20h Miscellaneous (Tandberg) | `00 00 18 08 00 00 88 00 00 00` | forced streaming 0, target sense 24, copy threshold 8, auto load, DTM1 = 1, EADS = 1, LED mode 0, PSEW 0, ARD = 0 (all factory defaults) |
+| 21h / 22h User pages | all `FF` | unused (10 bytes each, saveable) |
+
+Useful later: page 20h ARD = 1 makes the drive auto-detect the format and block size on load; page 01h read
+retry count can be raised/lowered to control how many re-read passes Mode A captures over a bad spot.
+
 ## Firmware CRC — solved
 
 `CRC-32, poly 0x140A0445, preset 0xFFFFFFFF, MSB-first, no inversion, over bytes 0–131071, stored big-endian`
