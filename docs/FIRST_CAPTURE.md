@@ -66,7 +66,7 @@ Lessons:
 - The drive's own retries give extra flux passes for free (Mode A works as designed).
 - The drive's separator rode through the dropout on pass 5 where qicflux slipped a bit: next decoder improvement
   is a phase-tracking (flywheel) PLL that holds through short dropouts, with block 3865 as the regression case.
-- Start the capture before the rewind and use a 90 s window.
+- Use `scripts/capture_tape_read.sh`: rewinds first, confirms the analyser is streaming (retries the "Device only sent N samples" early abort), then starts the read, and stops the capture when dd ends.
 
 ## Tracking PLL + multi-pass repair (2026-12-10)
 
