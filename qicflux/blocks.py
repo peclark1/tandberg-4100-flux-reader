@@ -38,13 +38,19 @@ class Block:
     ew: bool = False
     cell_ticks: float = 0.0
     phase_rms: float = 0.0   # timing quality (cells, RMS)
-    source: str = "flux"     # flux | ecc
+    source: str = "flux"     # flux | ecc | dpll-retry | multipass
     notes: List[str] = field(default_factory=list)
+    payload: bytes = b""     # data + ctl + crc as decoded
+    mask: bytes = b""        # 1 per payload byte whose GCR symbol pair was invalid
+    alt: list = field(default_factory=list)   # extra aligned readings [(payload, mask)] of this pass
+    crc_kx: tuple = (0, 0)   # CRC preset contribution K and xorout X (crc0 ^ K ^ X == stored)
 
     def summary(self) -> dict:
         d = asdict(self)
-        d.pop("data")
+        for k in ("data", "payload", "mask", "alt"):
+            d.pop(k, None)
         d["ctl"] = self.ctl.hex()
+        d["crc_kx"] = list(self.crc_kx)
         for k, v in d.items():                      # numpy scalars -> plain Python for JSON
             if hasattr(v, "item"):
                 d[k] = v.item()
@@ -102,6 +108,11 @@ class CrcVariant:
         return oks[best]
 
     @property
+    def kx(self) -> tuple:
+        i = self.locked if self.locked is not None else int(np.argmax(self.votes))
+        return (int(self.cands[i][1]), int(self.cands[i][2]))
+
+    @property
     def name(self) -> str:
         return self.cands[self.locked if self.locked is not None else int(np.argmax(self.votes))][0]
 
@@ -156,9 +167,11 @@ class BlockDecoder:
         dec = np.zeros((len(starts), f.payload_bytes), dtype=np.uint8)
         badc = np.zeros(len(starts), dtype=np.int64)
         fm_like = np.zeros(len(starts), dtype=bool)
+        badmask = np.zeros((len(starts), f.payload_bytes), dtype=np.uint8)
         for i in range(len(starts)):
             by, bad, words = decode_bits(raw[i])
             dec[i] = by
+            badmask[i] = bad
             badc[i] = int(bad.sum())
             if f.crc_len == 2:
                 dw = words[: f.data_len]
@@ -180,7 +193,8 @@ class BlockDecoder:
                         gcr_errors=int(badc[i]), data=dec[i, : f.data_len].tobytes(),
                         ctl=dec[i, f.data_len: f.data_len + f.ctl_len].tobytes(), crc_stored=int(stored[i]),
                         cell_ticks=float(np.median(cell[a:e])) if e > a else 0.0,
-                        phase_rms=float(np.sqrt(np.mean(seg ** 2))) if e > a else 0.0)
+                        phase_rms=float(np.sqrt(np.mean(seg ** 2))) if e > a else 0.0,
+                        payload=dec[i].tobytes(), mask=bytes(badmask[i]), crc_kx=self.crcv.kx)
             self._parse(blk, fm_like[i])
             out.append(blk)
         return out
@@ -210,3 +224,20 @@ def decode_stream(bitsobj, fmt: F.Fmt, capture: str = "", decoder: BlockDecoder 
     dec = decoder or BlockDecoder(fmt, capture)
     starts = find_markers(bitsobj.bits)
     return dec.decode(bitsobj.bits, starts, bitsobj.one_pos, bitsobj.one_tick, bitsobj.cell, bitsobj.err)
+
+
+def decode_payload_at(bits: np.ndarray, start: int, fmt: F.Fmt):
+    """Decode one payload starting at code-bit index `start` -> (payload bytes, mask bytes) or None."""
+    nb = fmt.payload_bits
+    if start + nb > len(bits):
+        return None
+    by, bad, _ = decode_bits(bits[start:start + nb])
+    return by.tobytes(), bytes(bad.astype(np.uint8))
+
+
+def crc_ok_payload(fmt: F.Fmt, payload: bytes, kx: tuple) -> bool:
+    from .crc import crc32_qic, crc16_qic
+    n = fmt.data_len + fmt.ctl_len
+    stored = int.from_bytes(payload[n:n + fmt.crc_len], "big")
+    c0 = crc32_qic(payload[:n], 0) if fmt.crc_len == 4 else crc16_qic(payload[:n], 0)
+    return (c0 ^ kx[0] ^ kx[1]) == stored

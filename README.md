@@ -6,7 +6,7 @@ Design write-up: [docs/DESIGN.md](docs/DESIGN.md). Board photos: [docs/photos](d
 Status: decoder verified on synthetic flux only; capture hardware not yet brought up on a real drive.
 The Tandberg firmware image and manuals are referenced but not included (vendor copyright).
 
-Requires Python 3.9+, numpy (matplotlib optional for `analyze --png`, pyserial for the Teensy capture tool, capstone for `tools/hc11dis.py`).
+Requires Python 3.9+, numpy (numba strongly recommended — the tracking PLL used to retry bad blocks runs ~100× slower without it; matplotlib optional for `analyze --png`, pyserial for the Teensy capture tool, capstone for `tools/hc11dis.py`).
 
 ## Layout
 | Path | What |
@@ -36,3 +36,10 @@ Formats: `qic24 qic120 qic150 qic525`.  Options: `--edges rising` (pulse tap) / 
 reverse-direction reads, `--clocked CLK,DATA` to decode the drive's own RCLK/RDTST bitstream.
 
 Bad records are written with SIMH error class 8; check `blocks.jsonl` for which physical blocks failed.
+
+## Status (2026-12-10)
+
+Verified on real hardware: a 60 s RPLSTST capture of a QIC-150 tape decodes to 2,730 CRC-good blocks, and the
+SIMH .tap records are byte-identical to the original file, including a dropout block (3865) that never read
+CRC-good on any single pass — recovered by the tracking-PLL retry + multi-pass vote/CRC repair.
+See [docs/FIRST_CAPTURE.md](docs/FIRST_CAPTURE.md).

@@ -9,6 +9,8 @@ import numpy as np
 from . import formats as F
 from .blocks import BlockDecoder, find_markers
 from .pll import recover, estimate_cell
+from .dpll import recover_dpll
+from .blocks import decode_payload_at, crc_ok_payload
 
 CARRY_TRANSITIONS = 20000
 
@@ -31,9 +33,50 @@ def robust_cell(t: np.ndarray, nominal: float, windows: int = 24, n: int = 20000
     return float(np.median(ests)) if ests else estimate_cell(d[:200000], nominal)   # > one QIC-525 block (10.3 kbit -> ~6.5k transitions)
 
 
+# Retry ladder for CRC-bad blocks: phase-tracking PLL at increasing loop gains (alpha, beta).
+LADDER = ((0.05, 0.001), (0.08, 0.002), (0.12, 0.004), (0.2, 0.01), (0.3, 0.02))
+
+
+def retry_block(t: np.ndarray, b, fmt: F.Fmt, dec, cell: float) -> None:
+    """Re-decode one CRC-bad block with the tracking PLL.  On a CRC pass the block is fixed in place
+    (source 'dpll-retry'); otherwise aligned readings (<= 5 GCR errors) are kept in b.alt for the
+    multi-pass repair in assemble.py."""
+    c = b.cell_ticks or cell
+    dur = fmt.payload_bits * c
+    i0 = int(np.searchsorted(t, b.start_tick - 600 * c))
+    i1 = int(np.searchsorted(t, b.start_tick + dur + 600 * c))
+    w = t[i0:i1]
+    if len(w) < 1000:
+        return
+    for a, be in LADDER:
+        bo = recover_dpll(w, c, alpha=a, beta=be)
+        st = find_markers(bo.bits)
+        if len(st) == 0:
+            continue
+        tt = np.interp(st, bo.one_pos, bo.one_tick)
+        k = int(np.argmin(np.abs(tt - b.start_tick)))
+        if abs(tt[k] - b.start_tick) > 0.3 * dur:
+            continue
+        r = decode_payload_at(bo.bits, int(st[k]), fmt)
+        if r is None:
+            continue
+        payload, mask = r
+        if crc_ok_payload(fmt, payload, b.crc_kx):
+            n = fmt.data_len
+            b.data, b.ctl = payload[:n], payload[n:n + fmt.ctl_len]
+            b.crc_stored = int.from_bytes(payload[n + fmt.ctl_len:], "big")
+            b.payload, b.mask, b.crc_ok, b.gcr_errors = payload, mask, True, sum(mask)
+            b.source = "dpll-retry"
+            b.notes.append(f"dpll alpha={a}")
+            dec._parse(b, False)
+            return
+        if sum(mask) <= 5:
+            b.alt.append((payload, mask))
+
+
 def decode_capture(chunks: Iterable, fmt: F.Fmt, capture: str = "", reverse: bool = False,
                    cell_hint: Optional[float] = None, heat_csv: Optional[str] = None,
-                   heat_window_s: float = 0.25, log=print) -> List:
+                   heat_window_s: float = 0.25, retry: bool = True, log=print) -> List:
     """Decode one capture file.  reverse=True for a track read in the opposite direction to how it
     was written (forced-read mode only - in normal drive operation the data arrive in recording order)."""
     dec = BlockDecoder(fmt, capture)
@@ -77,6 +120,10 @@ def decode_capture(chunks: Iterable, fmt: F.Fmt, capture: str = "", reverse: boo
         else:
             carry = np.zeros(0, dtype=np.int64)
         blks = dec.decode(bo.bits, starts, bo.one_pos, bo.one_tick, bo.cell, bo.err)
+        if retry:
+            for b in blks:
+                if not b.crc_ok:
+                    retry_block(t, b, fmt, dec, cell)
         out.extend(blks)
         if heat_csv:
             heat_rows += _heat(bo, blks, tick_hz, heat_window_s)
@@ -87,7 +134,9 @@ def decode_capture(chunks: Iterable, fmt: F.Fmt, capture: str = "", reverse: boo
             for r in sorted(set(heat_rows)):
                 w.writerow(r)
     good = sum(b.crc_ok for b in out)
-    log(f"{capture}: {len(out)} blocks found, {good} CRC-good, CRC variant {dec.crcv.name}")
+    nre = sum(b.source == "dpll-retry" for b in out)
+    log(f"{capture}: {len(out)} blocks found, {good} CRC-good ({nre} via tracking-PLL retry), "
+        f"CRC variant {dec.crcv.name}")
     return out
 
 

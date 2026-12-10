@@ -10,6 +10,11 @@ from typing import Dict, Iterable, List, Optional
 
 from . import formats as F
 from . import ecc as E
+from .crc import _T16, _T32
+
+import collections
+import itertools
+import numpy as np
 
 
 @dataclass
@@ -53,7 +58,105 @@ def infer_bad_addresses(blocks: List) -> None:
             i = j
 
 
-def merge(blocks: Iterable) -> Dict[int, object]:
+def _crc0(msg: bytes, width: int) -> int:
+    tbl = _T32 if width == 32 else _T16
+    mask = (1 << width) - 1
+    c = 0
+    for b in msg:
+        c = ((c << 8) & mask) ^ tbl[((c >> (width - 8)) ^ b) & 0xFF]
+    return c
+
+
+def _advance_zero(c: int, nbytes: int, width: int) -> int:
+    tbl = _T32 if width == 32 else _T16
+    mask = (1 << width) - 1
+    for _ in range(nbytes):
+        c = ((c << 8) & mask) ^ tbl[(c >> (width - 8)) & 0xFF]
+    return c
+
+
+def multipass_repair(fmt: F.Fmt, groups: Dict[int, list], max_fp: float = 0.05, max_combos: int = 4_000_000,
+                     log=print) -> Dict[int, tuple]:
+    """Rebuild blocks that never read CRC-good from several aligned readings (passes / captures / PLL retries).
+
+    Per byte: values seen in GCR-valid readings, one vote per pass.  Bytes every pass agrees on are fixed;
+    near-unanimous bytes trust the majority; disputed bytes keep all seen values; bytes on which no two passes
+    agree (or that no pass read cleanly) are treated as unknown (all 256).  The combinations are searched with
+    CRC linearity; a result is accepted only if exactly one combination satisfies the CRC and the expected
+    number of false matches (combinations / 2^CRC bits) is <= max_fp.  Returns {addr: (payload, info)}."""
+    width = 8 * fmt.crc_len
+    n_msg = fmt.data_len + fmt.ctl_len
+    L = fmt.payload_bytes
+    out = {}
+    for addr, copies in groups.items():
+        passes = []
+        for b in copies:
+            rd = []
+            if b.payload and sum(b.mask) <= 5:
+                rd.append((b.payload, b.mask))
+            rd += list(b.alt)
+            if rd:
+                passes.append(rd)
+        if not passes:
+            continue
+        np_ = len(passes)
+        kx = copies[0].crc_kx
+        votes = []
+        for j in range(L):
+            c = collections.Counter()
+            for rd in passes:
+                for v in {p[j] for p, m in rd if not m[j]}:
+                    c[v] += 1
+            votes.append(c)
+        base = bytearray(c.most_common(1)[0][0] if c else 0 for c in votes)
+        search = []
+        for j, c in enumerate(votes):
+            if not c:
+                search.append((j, list(range(256))))
+            elif len(c) == 1:
+                continue
+            else:
+                top, cnt = c.most_common(1)[0]
+                if np_ >= 3 and cnt >= np_ - 1:
+                    continue
+                if np_ >= 3 and cnt <= 1:
+                    search.append((j, list(range(256))))
+                else:
+                    search.append((j, [v for v, _ in c.most_common()]))
+        combos = 1
+        for _, vs in search:
+            combos *= len(vs)
+        fp = combos / float(1 << width)
+        if combos > max_combos or fp > max_fp:
+            log(f"addr {addr}: multipass search too wide ({combos} combinations, FP {fp:.3f}) - left bad")
+            continue
+        target = kx[0] ^ kx[1]
+        acc = np.array([_crc0(bytes(base[:n_msg]), width) ^ int.from_bytes(base[n_msg:L], "big")], dtype=np.uint64)
+        shapes = []
+        for j, vs in search:
+            contrib = []
+            for v in vs:
+                d = v ^ base[j]
+                if j < n_msg:
+                    c = _advance_zero((_T32 if width == 32 else _T16)[d], n_msg - 1 - j, width) if d else 0
+                else:
+                    c = d << (8 * (L - 1 - j))
+                contrib.append(c)
+            acc = (acc[:, None] ^ np.array(contrib, dtype=np.uint64)[None, :]).ravel()
+            shapes.append(len(vs))
+        hits = np.nonzero(acc == np.uint64(target))[0]
+        if len(hits) != 1:
+            log(f"addr {addr}: multipass found {len(hits)} CRC-consistent candidates in {combos} - left bad")
+            continue
+        idx = np.unravel_index(int(hits[0]), shapes) if shapes else ()
+        sol = bytearray(base)
+        for (j, vs), ii in zip(search, idx):
+            sol[j] = vs[int(ii)]
+        out[addr] = (bytes(sol), f"multipass: {np_} passes, {len(search)} searched bytes, {combos} combos, FP {fp:.3f}")
+    return out
+
+
+def merge(blocks: Iterable, fmt: F.Fmt = None, multipass: bool = True, log=print) -> Dict[int, object]:
     """Pick one block per physical address: first CRC-good copy wins (as the drive does);
     if no good copy exists keep the copy with the fewest GCR errors (for forensic output)."""
     blocks = list(blocks)
@@ -67,6 +170,25 @@ def merge(blocks: Iterable) -> Dict[int, object]:
             best[b.addr] = b
         elif not cur.crc_ok and (b.crc_ok or b.gcr_errors < cur.gcr_errors):
             best[b.addr] = b
+    if fmt is not None and multipass:
+        groups = {}
+        for b in blocks:
+            if b.addr >= 0 and not b.crc_ok and not best[b.addr].crc_ok:
+                groups.setdefault(b.addr, []).append(b)
+        if groups:
+            fixed = multipass_repair(fmt, groups, log=log)
+            for addr, (payload, info) in fixed.items():
+                t = best[addr]
+                n = fmt.data_len
+                nb = replace(t, data=payload[:n], ctl=payload[n:n + fmt.ctl_len], crc_ok=True, source="multipass",
+                             payload=payload, mask=bytes(len(payload)), gcr_errors=0,
+                             crc_stored=int.from_bytes(payload[n + fmt.ctl_len:], "big"),
+                             notes=list(t.notes) + [info])
+                from .blocks import BlockDecoder
+                BlockDecoder(fmt)._parse(nb, False)
+                nb.addr = addr
+                best[addr] = nb
+                log(f"addr {addr}: recovered by {info}")
     return best
 
 

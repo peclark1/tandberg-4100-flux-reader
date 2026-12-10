@@ -60,10 +60,36 @@ Test: `test2m.bin` (2,097,152 random bytes) written in 512-byte fixed blocks + 2
 | Flux decode coverage | blocks 1369–4096 (file offset 700,416 → end) + filemarks at 4097, 4098; none missing |
 | Flux decode, CRC-good records (2,727) vs original | **all byte-exact** |
 | Block 3865 | physical dropout; drive retried 5 passes (back to block 3800 each time) and succeeded on pass 5 |
-| Flux decode of 3865 | CRC-bad on every pass (bit slip at the dropout); 5-pass slip repair + vote: **508/512 bytes correct**, 4 wrong bytes inside the 13-byte zone (136–148) |
+| Flux decode of 3865 | CRC-bad on every pass with the run-length decoder (508/512 by vote); **fully recovered** with the tracking PLL + multi-pass CRC repair (see below) |
 
 Lessons:
 - The drive's own retries give extra flux passes for free (Mode A works as designed).
 - The drive's separator rode through the dropout on pass 5 where qicflux slipped a bit: next decoder improvement
   is a phase-tracking (flywheel) PLL that holds through short dropouts, with block 3865 as the regression case.
 - Start the capture before the rewind and use a 90 s window.
+
+## Tracking PLL + multi-pass repair (2026-12-10)
+
+New decoder stages, both on by default (`--no-retry`, `--no-multipass` turn them off):
+
+1. **Tracking-PLL retry** (`qicflux/dpll.py`, numba). Every CRC-bad block is re-decoded from its own flux window
+   by a phase/frequency-tracking PLL (flywheel: empty cells emit zeros, extra pulses inside a cell are ignored,
+   frequency clamped ±25 %), at five loop gains (alpha 0.05→0.3). A CRC pass replaces the block
+   (`source: dpll-retry`); otherwise aligned readings with ≤ 5 GCR errors are kept for step 2.
+2. **Multi-pass vote + CRC search** (`assemble.multipass_repair`). For an address that never read CRC-good, all
+   readings (drive retry passes, other captures, PLL retries) vote per byte. Bytes everyone agrees on are fixed,
+   disputed bytes keep the values seen, bytes no two passes agree on try all 256. Combinations are tested using
+   CRC linearity; a block is accepted only if **exactly one** combination satisfies the CRC and the expected
+   false-match count is ≤ 0.05. Otherwise it stays flagged bad (never guessed).
+
+Results on the same captures:
+
+| Capture | Blocks / CRC-good (before) | After | Notes |
+| --- | --- | --- | --- |
+| `read.bin` (5 s) | 59 / 54 | 60 / 56 (1 PLL retry) | 48 unique addresses, all good |
+| `full.bin` (60 s) | 3191 / 3156 | 3184 / 3166 (11 PLL retries) | 2,730 unique addresses, **all CRC-good** |
+| Block 3865 | 508/512 bytes | **recovered**: 5 passes, 3 searched bytes, 2,304 combinations, 1 solution | |
+
+`full.bin` → SIMH .tap: 2,728 records, 0 bad, 2 tapemarks; the concatenated records are **byte-identical** to
+`test2m.bin` from offset 700,416 to the end — including block 3865, which the flux reader recovered on its own
+from the drive's retry passes. Synthetic regression: `tests/test_multipass.py` (QIC-150 and QIC-525).

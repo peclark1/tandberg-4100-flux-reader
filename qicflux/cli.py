@@ -48,12 +48,13 @@ def _decode_all(a, log):
             continue
         chunks = open_flux(path, **_flux_kw(a))
         heat = (path + ".heat.csv") if getattr(a, "heat", False) else None
-        blocks += decode_capture(chunks, fmt, capture=path, reverse=rev, heat_csv=heat, log=log)
+        blocks += decode_capture(chunks, fmt, capture=path, reverse=rev, heat_csv=heat,
+                                 retry=not getattr(a, "no_retry", False), log=log)
     return fmt, blocks
 
 
 def _build(fmt, blocks, a, log):
-    by = merge(blocks)
+    by = merge(blocks, fmt, multipass=not a.no_multipass, log=log)
     log(f"merged: {len(by)} unique addresses, {sum(b.crc_ok for b in by.values())} CRC-good before ECC")
     params = None
     if fmt.frame_data and not a.no_ecc:
@@ -88,6 +89,7 @@ def main(argv=None):
         sp.add_argument("--clock-edge", default="rising", choices=["rising", "falling"])
         sp.add_argument("--data-invert", action="store_true")
         sp.add_argument("--data-nrzi", action="store_true", help="data line is an NRZ level, '1' = change")
+        sp.add_argument("--no-retry", action="store_true", help="disable tracking-PLL retries of CRC-bad blocks")
         sp.add_argument("-q", "--quiet", action="store_true")
 
     def build_opts(sp):
@@ -96,6 +98,7 @@ def main(argv=None):
                         help="logical record size for fixed-block data (QIC-02 type / QIC-150). Default 512")
         sp.add_argument("--var-count", default="auto", choices=["auto", "last", "first", "last2be", "last2le"])
         sp.add_argument("--no-ecc", action="store_true")
+        sp.add_argument("--no-multipass", action="store_true", help="disable multi-pass vote + CRC repair")
         sp.add_argument("--no-bad-flag", action="store_true", help="do not set SIMH error class on bad records")
         sp.add_argument("--report", help="write per-block JSONL report")
 
