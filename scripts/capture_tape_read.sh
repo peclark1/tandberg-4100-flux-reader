@@ -5,6 +5,7 @@
 #   usage: scripts/capture_tape_read.sh OUT.bin [TAPE_DEVICE]
 #   env:   RATE=24m (try 16m if the analyser keeps aborting)   BS=10240 (dd block size)
 #          MAXSECS=600 (safety stop)   CHANNELS=D0,D1,D2,D3,D4
+#          MODE=continuous (default) | time  (time = fixed --time MAXSECS capture, stopped early when dd ends)
 #
 # Order of events:
 #   1. sudo -v (password asked now, not mid-capture), rewind the tape - BOT before anything is captured
@@ -20,6 +21,7 @@
 set -u
 OUT=${1:?usage: $0 OUT.bin [TAPE_DEVICE]}
 TAPE=${2:-/dev/nst0}
+MODE=${MODE:-continuous}
 RATE=${RATE:-24m}; BS=${BS:-10240}; MAXSECS=${MAXSECS:-600}; CHANNELS=${CHANNELS:-D0,D1,D2,D3,D4}
 READ_OUT="${OUT%.bin}.read"
 LOG="${OUT%.bin}.sigrok.log"
@@ -37,7 +39,8 @@ sigrok-cli -d fx2lafw --config samplerate="$RATE" --samples 1m -O binary -o /dev
 SPID=""
 for try in 1 2 3 4 5; do
     rm -f "$OUT"
-    sigrok-cli -d fx2lafw --config samplerate="$RATE" --channels "$CHANNELS" --continuous \
+    if [ "$MODE" = time ]; then LIM="--time ${MAXSECS}s"; else LIM="--continuous"; fi
+    sigrok-cli -d fx2lafw --config samplerate="$RATE" --channels "$CHANNELS" $LIM \
                -O binary -o "$OUT" >"$LOG" 2>&1 &
     SPID=$!
     sleep 2
@@ -45,7 +48,9 @@ for try in 1 2 3 4 5; do
         echo "== capture streaming (try $try, pid $SPID)"
         break
     fi
-    echo "   capture stopped early (try $try): $(tail -n 1 "$LOG")"
+    wait "$SPID"; RC=$?
+    echo "   capture stopped early (try $try, exit $RC, $(stat -c %s "$OUT" 2>/dev/null || echo 0) bytes):"
+    sed 's/^/      | /' "$LOG"
     SPID=""
     sleep 1
 done
@@ -67,7 +72,7 @@ if kill -0 "$SPID" 2>/dev/null; then
     STATUS="ran for the whole read"
 else
     wait "$SPID" 2>/dev/null
-    STATUS="STOPPED BEFORE THE READ ENDED: $(tail -n 1 "$LOG") - the end of the read is missing"
+    STATUS="STOPPED BEFORE THE READ ENDED - the end of the read is missing: $(cat "$LOG")"
 fi
 kill "$WATCHDOG" 2>/dev/null
 
