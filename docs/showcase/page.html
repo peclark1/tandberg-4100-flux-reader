@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>QIC tape read from raw flux</title>
+<meta name="claude:search" content="A lab write-up showing raw magnetic flux captured from a Tandberg TDC 4100 QIC tape drive with a logic analyzer, and the data decoded from it. Logic-analyzer style traces show flux pulses turning into bits, GCR symbols and bytes, followed by charts of pulse timing and tape speed, a hex dump of a decoded block and a results table. Also called a flux capture report or tape recovery demo.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a clear lab report for engineers — measured, specific, proud of the result without slogans.
+   IDEA: the page behaves like a logic analyzer printout pinned into a lab notebook.
+   PICTURE: the real captured flux trace, bit cells and GCR groups decoded under it, large and first.
+   COLOUR+TYPE: white/graphite ground, flux red, drive-clock blue, decoded-data amber; IBM Plex Sans + Plex Mono.
+   LAYOUT: one column of full-width bands: headline numbers, trace, two charts, hex dump, results. */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#121417);--panel:light-dark(#f3f4f6,#1b1e23);--ink:light-dark(#15171a,#e9ebee);--mute:light-dark(#5b626c,#9aa3ad);--rule:light-dark(#d9dce1,#2e333a);--flux:light-dark(#d61f1a,#ff5a4f);--clk:light-dark(#0a5cff,#5d95ff);--dat:light-dark(#b37800,#ffbf3d);--ok:light-dark(#00874b,#3ccf8e)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(32px,5vw,48px);line-height:1.05;margin:0 0 14px;text-wrap:balance;font-weight:700}
+h2{font-size:24px;line-height:1.2;margin:0 0 8px;text-wrap:balance}
+p{max-width:70ch;margin:0 0 12px}.mute{color:var(--mute)}.mono{font-family:"IBM Plex Mono",ui-monospace,monospace}
+.scroll,pre{overflow-x:auto}.tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);font:13px/1.35 "IBM Plex Mono",monospace;padding:6px 8px;border-radius:4px;white-space:nowrap;opacity:0;transition:opacity .1s;z-index:5}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+
+<style>
+.hero{border-bottom:1px solid var(--rule)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-top:22px}
+.kpi{background:var(--panel);border-radius:8px;padding:14px 16px}.kpi b{display:block;font-size:clamp(24px,3vw,32px);line-height:1.1;white-space:nowrap}.kpi span{font-size:14px;color:var(--mute)}
+.kpi.ok b{color:var(--ok)}
+</style>
+<header class="band hero"><div class="wrap">
+<h1>A QIC-150 tape, read back from its raw flux, matches the original byte for byte</h1>
+<p>A Tandberg TDC 4100 drive read a cartridge holding a 2 MB test file. An 8-channel USB logic analyzer (24 MHz) tapped the drive's read-pulse test point (header pin 5) during the read, and the <span class="mono">qicflux</span> decoder rebuilt every block from those pulses alone — without the drive's decoder — and wrote a SIMH tape image.</p>
+<div class="kpis">
+<div class="kpi"><b>23.4 s</b><span>whole-tape read, 600 MB of samples</span></div>
+<div class="kpi"><b>4,098</b><span>blocks decoded (4,096 data + 2 filemarks)</span></div>
+<div class="kpi"><b>0</b><span>bad records in the .tap image</span></div>
+<div class="kpi ok"><b>Identical</b><span>2,097,152 bytes vs the original file</span></div>
+</div></div></header>
+
+<style>
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;color:var(--mute);margin:10px 0}.legend i{display:inline-block;width:14px;height:3px;border-radius:2px;vertical-align:middle;margin-right:6px}
+.tracebox{position:relative;min-width:980px;height:330px}.tracebox svg{position:absolute;inset:0;width:100%;height:100%}
+</style>
+<section class="band" id="trace"><div class="wrap">
+<h2>Flux pulses become bits, symbols and bytes</h2>
+<p>76 µs of the capture at the start of block 1. Each red pulse is one flux reversal on tape — a <b>1</b> bit; an empty bit cell is a <b>0</b>. The run of 1s is the preamble, <span class="mono">11111 00111</span> is the block marker, then each 5-bit GCR symbol decodes to one hex digit. The first data bytes read <span class="mono">49 70 B3 56 0A 1F</span> — the first bytes of the test file. The blue trace is the drive's own read clock, locked to the same pulses.</p>
+<div class="legend"><span><i style="background:var(--flux)"></i>RPLSTST, pin 5 — read pulses (flux)</span><span><i style="background:var(--clk)"></i>RCLK, pin 7 — drive read clock</span><span><i style="background:var(--dat)"></i>decoded GCR symbol → hex digit</span></div>
+<div class="scroll"><div class="tracebox" id="tbox"><svg id="tsvg"></svg><div class="tip" id="ttip"></div></div></div>
+<p class="mute" style="font-size:14px;margin-top:8px">Bit cell ≈ <span id="cellns"></span> ns (QIC-150 nominal 833 ns). Hover a symbol for its bits. Scroll sideways on a narrow screen.</p>
+</div></section>
+
+<style>
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:clamp(20px,3vw,40px)}
+.fig{position:relative;height:300px}.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+.cap{font-size:14px;color:var(--mute);margin-top:6px}
+</style>
+<section class="band" style="background:var(--panel)"><div class="wrap two">
+<div id="histcard"><h2>Pulse spacing falls into three clean groups</h2>
+<p>Time between consecutive flux pulses over blocks 1–200 (<span id="hn"></span> intervals), one bar per analyzer sample (41.7 ns). The 0,2 GCR code allows only 1, 2 or 3 bit cells between reversals, so the spacings cluster at about 0.8, 1.6 and 2.4 µs. The uneven bars inside each cluster are real: the drive places its read pulses on a 208 ns timing grid.</p>
+<div class="fig" id="hfig"><svg id="hsvg"></svg><div class="tip" id="htip"></div></div></div>
+<div id="speedcard"><h2>Tape speed, block by block, across the read</h2>
+<p>The decoder tracks the bit-cell time of every block. It stays near 831 ns for the whole read; at blocks 3894–3900 the tape slowed as the drive stopped and repositioned, and every block still decoded. The gap after it is the drive paused for about 3.5 s before streaming the last blocks.</p>
+<div class="fig" id="sfig"><svg id="ssvg"></svg><div class="tip" id="stip"></div></div>
+<p class="cap">Higher means slower tape. Dots: one per block. Ringed dots needed the tracking-PLL retry (8 blocks).</p></div>
+</div></section>
+
+<style>
+.hex{font:13px/1.5 "IBM Plex Mono",monospace;background:var(--panel);border-radius:8px;padding:14px 16px;white-space:pre;margin:0}
+.hex .a{color:var(--mute)}.hex .h{color:var(--dat)}
+.meta{display:flex;flex-wrap:wrap;gap:8px 24px;font-size:14px;margin:10px 0 14px}.meta b{font-family:"IBM Plex Mono",monospace}
+</style>
+<section class="band" id="block"><div class="wrap">
+<h2>Block 1 as decoded from flux</h2>
+<p>All 512 data bytes of the first block, followed by the block's control field and CRC. The file is random test data, so the bytes themselves look like noise — the point is that every one matches the original.</p>
+<div class="meta"><span>Control field <b id="ctl"></b> (block address 1)</span><span>CRC-16 <b id="crc"></b> <span style="color:var(--ok)">✓ valid</span></span><span>vs original file: <b style="color:var(--ok)">identical</b></span></div>
+<pre class="hex" id="hexd"></pre>
+</div></section>
+
+<style>
+table{border-collapse:collapse;width:100%;font-size:15px}th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--rule);vertical-align:top}th{font-weight:600;color:var(--mute)}td.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+</style>
+<section class="band" style="background:var(--panel)"><div class="wrap">
+<h2>Results from the three captures</h2>
+<table class="stack"><thead><tr><th>Capture</th><th>What it covered</th><th>Outcome</th></tr></thead><tbody>
+<tr><td>5 s test capture</td><td>Start of track 0, blocks 1–48</td><td>All 48 blocks CRC-good; tar header of the test tape decoded</td></tr>
+<tr><td>60 s capture, 2 MB file</td><td>Blocks 1369–4096 + 2 filemarks (capture began after the read)</td><td>All 2,730 CRC-good; byte-identical to the original. Block 3865 hit a dropout: the drive needed 5 passes, and no single flux pass was clean. Combining the 5 passes, with the CRC choosing among 2,304 candidates, gave exactly one solution — the correct block.</td></tr>
+<tr><td>Whole tape, from the beginning</td><td>Blocks 1–4096 + 2 filemarks, 23.4 s</td><td>All 4,098 CRC-good (12 via PLL retry); SIMH .tap of 4,096 records, 0 bad, byte-identical to the original</td></tr>
+</tbody></table>
+<p class="mute" style="font-size:14px;margin-top:14px">Hardware: Tandberg TDC 4100 (firmware 07:08), rear header pins 5 and 7 to a 24 MHz FX2 USB logic analyzer, sigrok. Software: qicflux (Python) — run-length bit recovery, tracking-PLL retry for bad blocks, GCR decode, CRC check, multi-pass repair, SIMH .tap writer. Code and notes: <a href="https://github.com/peclark1/tandberg-4100-flux-reader">github.com/peclark1/tandberg-4100-flux-reader</a>.</p>
+</div></section>
+
+<script>
+{
+const D = __DATA__;
+const probe = document.createElement('i'); probe.style.display = 'none'; document.body.appendChild(probe);
+const css = n => { probe.style.color = `var(${n})`; return getComputedStyle(probe).color; };
+const tipAt = (tip, box, x, y, html) => { tip.innerHTML = html; tip.style.opacity = 1;
+  const w = tip.offsetWidth, W = box.clientWidth; tip.style.left = Math.max(0, Math.min(W - w, x - w / 2)) + 'px'; tip.style.top = Math.max(0, y - 46) + 'px'; };
+const hide = tip => tip.style.opacity = 0;
+const T = D.trace;
+document.getElementById('cellns').textContent = Math.round(T.cell_ns);
+
+/* ---- trace ---- */
+const tsvg = document.getElementById('tsvg'), tbox = document.getElementById('tbox'), ttip = document.getElementById('ttip');
+function drawTrace() {
+  const W = tsvg.clientWidth, H = tsvg.clientHeight, L = 8, R = 8, x = t => L + t / T.span_ns * (W - L - R);
+  const ink = css('--ink'), mute = css('--mute'), rule = css('--rule'), flux = css('--flux'), clk = css('--clk'), dat = css('--dat');
+  const ch = Object.values(T.channels);
+  const lane = (c, y0, h, col) => { let v = c.init, p = `M${x(0)},${v ? y0 : y0 + h}`;
+    for (const e of c.edges) { p += `H${x(e)}`; v = 1 - v; p += `V${v ? y0 : y0 + h}`; } p += `H${x(T.span_ns)}`;
+    return `<path d="${p}" fill="none" stroke="${col}" stroke-width="1.6"/>`; };
+  let s = '';
+  // bit cells
+  for (const b of T.bits) { const a = x(b.t - T.cell_ns / 2), z = x(b.t + T.cell_ns / 2);
+    s += `<line x1="${a}" x2="${a}" y1="22" y2="196" stroke="${rule}" stroke-width="1"/>`;
+    s += `<text x="${(a + z) / 2}" y="214" text-anchor="middle" font-size="13" font-family="IBM Plex Mono, ui-monospace, monospace" fill="${b.b ? ink : mute}" font-weight="${b.b ? 600 : 400}">${b.b}</text>`; }
+  s += `<text x="${x(0) + 2}" y="14" font-size="13" fill="${mute}">read pulses</text>` + lane(ch[0], 24, 70, flux);
+  s += `<text x="${x(0) + 2}" y="114" font-size="13" fill="${mute}">drive read clock</text>` + lane(ch[1], 124, 70, clk);
+  const px = x(T.payload_t);
+  s += `<text x="${x(0) + 2}" y="236" font-size="13" fill="${mute}">code bits</text>`;
+  s += `<line x1="${px}" x2="${px}" y1="226" y2="326" stroke="${ink}" stroke-dasharray="3 3"/><text x="${px + 4}" y="236" font-size="13" fill="${ink}">data starts</text>`;
+  T.groups.forEach((g, i) => { const a = x(g.t0) + 1, z = x(g.t1) - 1, sync = g.nib === 'sync';
+    s += `<rect class="g" data-i="${i}" x="${a}" y="246" width="${z - a}" height="34" rx="4" fill="${sync ? rule : dat}" fill-opacity="${sync ? 1 : .22}" stroke="${sync ? mute : dat}"/>`;
+    s += `<text x="${(a + z) / 2}" y="268" text-anchor="middle" font-size="14" font-family="IBM Plex Mono, ui-monospace, monospace" font-weight="600" fill="${ink}" pointer-events="none">${sync ? 'marker' : g.nib}</text>`; });
+  // byte labels: pairs of nibbles after the 2 marker groups
+  const dg = T.groups.filter(g => g.nib !== 'sync');
+  for (let i = 0; i + 1 < dg.length; i += 2) { const a = x(dg[i].t0), z = x(dg[i + 1].t1);
+    s += `<path d="M${a + 2},290v6H${z - 2}v-6" fill="none" stroke="${mute}"/><text x="${(a + z) / 2}" y="314" text-anchor="middle" font-size="14" font-family="IBM Plex Mono, ui-monospace, monospace" fill="${ink}">byte ${dg[i].nib}${dg[i + 1].nib}</text>`; }
+  tsvg.innerHTML = s;
+  tsvg.querySelectorAll('rect.g').forEach(r => { r.onmousemove = ev => { const g = T.groups[+r.dataset.i], bb = tbox.getBoundingClientRect();
+    tipAt(ttip, tbox, ev.clientX - bb.left, ev.clientY - bb.top, g.nib === 'sync' ? `marker symbol ${g.sym}` : `GCR ${g.sym} → ${g.nib}`); }; r.onmouseleave = () => hide(ttip); });
+}
+
+/* ---- histogram ---- */
+const hsvg = document.getElementById('hsvg'), hfig = document.getElementById('hfig'), htip = document.getElementById('htip'), Hh = D.hist;
+document.getElementById('hn').textContent = Hh.n.toLocaleString();
+function drawHist() {
+  const W = hsvg.clientWidth, H = hsvg.clientHeight, L = 46, R = 10, Tp = 12, B = 34, max = Math.max(...Hh.counts);
+  const n = Hh.counts.length, bw = (W - L - R) / n, y = v => Tp + (H - Tp - B) * (1 - v / max);
+  const ink = css('--ink'), mute = css('--mute'), rule = css('--rule'), flux = css('--flux');
+  let s = '';
+  for (const f of [0, .25, .5, .75, 1]) { const v = Math.round(max * f), yy = y(v);
+    s += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" stroke="${rule}"/>`; if (W > 520 || f % .5 === 0) s += `<text x="${L - 6}" y="${yy + 4}" text-anchor="end" font-size="12" fill="${mute}">${v >= 1000 ? Math.round(v / 1000) + 'k' : v}</text>`; }
+  Hh.counts.forEach((c, i) => { if (!c) return; const yy = y(c), h = Math.max(1, H - B - yy);
+    s += `<rect x="${L + i * bw + 1}" y="${H - B - h}" width="${Math.max(1, bw - 2)}" height="${h}" rx="${bw > 6 ? 2 : 0}" fill="${flux}"/>`;
+    s += `<rect class="hb" data-i="${i}" x="${L + i * bw}" y="${Tp}" width="${bw}" height="${H - Tp - B}" fill="transparent"/>`; });
+  for (let t = 0; t <= 3500; t += 500) { const xx = L + t / Hh.bin_ns * bw; s += `<text x="${xx}" y="${H - B + 18}" text-anchor="middle" font-size="12" fill="${mute}">${(t / 1000).toFixed(1)}</text>`; }
+  s += `<text x="${(L + W - R) / 2}" y="${H - 2}" text-anchor="middle" font-size="12" fill="${mute}">time between pulses (µs)</text>`;
+  [1, 2, 3].forEach(k => { const xx = L + k * Hh.cell_ns / Hh.bin_ns * bw; s += `<text x="${xx}" y="${Tp + 12 + (k - 1) * 0}" text-anchor="middle" font-size="12" fill="${ink}">${k} cell${k > 1 ? 's' : ''}</text>`; });
+  hsvg.innerHTML = s;
+  hsvg.querySelectorAll('rect.hb').forEach(r => { r.onmousemove = ev => { const i = +r.dataset.i, bb = hfig.getBoundingClientRect();
+    tipAt(htip, hfig, ev.clientX - bb.left, ev.clientY - bb.top, `${Math.round(i * Hh.bin_ns)} ns (${i} samples): ${Hh.counts[i].toLocaleString()}`); }; r.onmouseleave = () => hide(htip); });
+}
+
+/* ---- speed ---- */
+const ssvg = document.getElementById('ssvg'), sfig = document.getElementById('sfig'), stip = document.getElementById('stip'), S = D.speed;
+function drawSpeed() {
+  const W = ssvg.clientWidth, H = ssvg.clientHeight, L = 50, R = 12, Tp = 12, B = 34, y0 = 780, y1 = 1050, tmax = S[S.length - 1][0];
+  const x = t => L + t / tmax * (W - L - R), y = v => Tp + (H - Tp - B) * (1 - (v - y0) / (y1 - y0));
+  const ink = css('--ink'), mute = css('--mute'), rule = css('--rule'), clk = css('--clk'), dat = css('--dat'), bg = css('--bg');
+  let s = '';
+  for (let v = 800; v <= 1050; v += 50) { s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="${rule}"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" font-size="12" fill="${mute}">${v}</text>`; }
+  for (let t = 0; t <= tmax; t += (W < 520 ? 10 : 5)) s += `<text x="${x(t)}" y="${H - B + 18}" text-anchor="middle" font-size="12" fill="${mute}">${t}</text>`;
+  s += `<text x="${(L + W - R) / 2}" y="${H - 2}" text-anchor="middle" font-size="12" fill="${mute}">seconds into the read</text>`;
+  s += `<text x="14" y="${Tp + (H - Tp - B) / 2}" font-size="12" fill="${mute}" transform="rotate(-90 14 ${Tp + (H - Tp - B) / 2})" text-anchor="middle">bit cell (ns)</text>`;
+  for (const p of S) s += `<circle cx="${x(p[0])}" cy="${y(p[1])}" r="${p[2] ? 4.5 : 1.6}" fill="${p[2] ? bg : clk}" stroke="${p[2] ? dat : 'none'}" stroke-width="2"/>`;
+  ssvg.innerHTML = s;
+  ssvg.onmousemove = ev => { const bb = sfig.getBoundingClientRect(), mx = ev.clientX - bb.left, my = ev.clientY - bb.top; let bi = -1, bd = 1e9;
+    S.forEach((p, i) => { const d = (x(p[0]) - mx) ** 2 + (y(p[1]) - my) ** 2; if (d < bd) { bd = d; bi = i; } });
+    if (bd > 400) return hide(stip); const p = S[bi];
+    tipAt(stip, sfig, x(p[0]), y(p[1]), `block ${bi + 1}${bi >= 4096 ? ' (filemark)' : ''}: ${p[1]} ns${p[2] ? ', PLL retry' : ''}`); };
+  ssvg.onmouseleave = () => hide(stip);
+}
+
+/* ---- hex dump ---- */
+const hx = D.block1; let out = '';
+for (let r = 0; r < 32; r++) { const row = hx.slice(r * 32, r * 32 + 32).match(/../g).join(' ').toUpperCase();
+  out += `<span class="a">${(r * 16).toString(16).padStart(4, '0').toUpperCase()}</span>  ${row.slice(0, 23)}  ${row.slice(24)}\n`; }
+document.getElementById('hexd').innerHTML = out.trimEnd();
+document.getElementById('ctl').textContent = D.ctl.toUpperCase();
+document.getElementById('crc').textContent = D.crc;
+
+const all = () => { drawTrace(); drawHist(); drawSpeed(); };
+const ro = new ResizeObserver(all); [tsvg, hsvg, ssvg].forEach(e => ro.observe(e));
+new MutationObserver(all).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', all);
+}
+</script>
+<script>const lab=()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}};lab();new MutationObserver(lab).observe(document,{childList:true,subtree:true})</script>
+</body></html>
