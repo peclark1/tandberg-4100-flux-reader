@@ -18,8 +18,8 @@ Standard SLR mainboard (label: mainboard 4161-2, head 3538-0, sensor board 4157-
 
 | Part | Marking | Role (from manual + typical use) |
 | --- | --- | --- |
-| MCU | MC68HC11F1FN4 | All drive control: head stepping, capstan supervision, tape holes, SCSI command handling. Vectors live in its internal 512-byte EEPROM at $FE00, not in the flash. |
-| Flash | AM29F010-120JC (128 KB PLCC32) | Firmware; same image as the dump (READ BUFFER ID 6 format, 131076 bytes) |
+| MCU | MC68HC11F1FN4 | All drive control: head stepping, capstan supervision, tape holes, SCSI command handling. Vectors are in flash at $FFD6; its 512-byte EEPROM is remapped to $0E00 (configuration + calibration). |
+| Flash | AM29F010-120JC (128 KB PLCC32) | Firmware, TDC 4100 rev 07:08, two 64 KB banks switched by PD5 (READ BUFFER ID 6, 131076 bytes) |
 | Main ASIC | Tandberg TDC1011A | SCSI controller, DMA, buffer manager, EDC/ECC, GCR formatter |
 | Analog/servo ASIC | Symbios/Tandberg TDC1018A (crystal beside it) | Data separator PLL; capstan servo reference, stepper and write-current control |
 | DRAM | Siemens HYB514171BJ-60 (256K×16) | 256 KB data buffer with parity |
@@ -44,12 +44,16 @@ Reference manual Figure 4.3 (2×10 rear jumper field):
 
 Pin positions as drawn (top row, left→right, viewed from the rear): BRDOUT*, BRDIN*, RPLSTST, RCLK, key, PAR, SEL2, SEL1, SEL0, PWRTERM. Bottom row: TEST, then BOOT, RDTST, BITSHITST*, grounds as jumper partners. The drawing is ambiguous — confirm every pin with meter and scope.
 
-### Firmware image (tdc4100-0801.bin, not in this repo)
+### Firmware and drive dump
 
-- Identifies as `TANDBERG TDC 4200`, revision 08:01, built 12.11.96 — a family image with QIC-525/1000/2GB/1050 format strings.
-- Two 64 KB banks, header copies at 0x3A00 and 0x13400; `(c) Copyright WANG 1995`; probable stepper/capstan ramp tables near 0x1606C.
-- 4-byte trailer `2F46B5FD` did not match standard CRC-32 variants of the documented polynomial — work this out before any patched-firmware experiment.
-- READ BUFFER also returns CPU memory, HW registers, internal RAM, **the 512-byte internal EEPROM (vectors)** and external RAM — `scripts/drive_dump.sh` collects them.
+Details: [DRIVE_DUMP_ANALYSIS.md](DRIVE_DUMP_ANALYSIS.md).
+
+- **The drive runs TDC 4100 firmware rev 07:08** (INQUIRY `=07:`, built 05.31.95), serial SN41413055. The earlier `tdc4100-0801.bin` is a different TDC 4200-labelled image whose CRC does not verify — do not flash it.
+- **Firmware CRC solved:** CRC-32 poly 0x140A0445, preset ones, MSB-first, no inversion, over 131,072 bytes — the QIC-525 block CRC (`tools/fwcrc.py`).
+- **Memory map:** registers $0000–$005F, internal RAM $0060–$03FF, ASIC I/O $0800, EEPROM $0E00–$0FFF, flash $1000–$1FFF and $4000–$FFFF, 8 KB external RAM $2000–$3FFF.
+- **Banking:** PD5 = flash A16; far calls via $4C68. Vectors at $FFD6 in both banks, RESET → $410C.
+- **EEPROM** holds serial, date and ~74 bytes of 6-bit DAC calibration — drive-unique, keep the backup.
+- **Service port live:** SCI 8N1, E/192 baud (19,200 with a 14.7456 MHz crystal); sync byte $8E, 7-command table at bank 1 $1F1D.
 
 ## Tape format facts the decoder relies on
 
@@ -191,8 +195,8 @@ The drive can write: make known-content test tapes on scratch cartridges first.
 | Is RPLSTST raw qualified pulses, always enabled, how wide? | Direct capture vs toggle FF; `--edges` | Scope during a QIC-150 read |
 | QIC-525 ECC parameters | Frame repair | Auto-calibrated; confirm on a test tape |
 | Short variable block byte-count location | Exact variable record lengths | Test tape with odd sizes; set `--var-count` (auto is UNVERIFIED) |
-| Firmware CRC (trailer 2F46B5FD) | Only for Mode B3 | Disassembly |
-| Image says TDC 4200 | Feature set, RE accuracy | `sg_inq` + mainboard 4161-2 |
+| Firmware CRC | Only for Mode B3 | Solved: CRC-32 0x140A0445, preset ones |
+| Model | RE accuracy | Resolved: drive is TDC 4100 rev 07:08 |
 | Teensy VERIFY items | Tier 2 works at all | BRINGUP.md; Tier 1 fallback |
 | Fragile media | Every pass wears the tape | Retension, clean head, capture valuable tapes ≥ 2× in the first session |
 

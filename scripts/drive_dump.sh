@@ -9,7 +9,7 @@ set -e
 DEV=${1:?/dev/sgN}; OUT=${2:-drive_dump}; mkdir -p "$OUT"
 sg_inq "$DEV"                          > "$OUT/inquiry.txt"
 sg_inq --page=0x80 "$DEV"              > "$OUT/serial.txt" 2>&1 || true
-sg_modes --all "$DEV"                  > "$OUT/mode_pages.txt" 2>&1 || true
+sg_modes -6 --all "$DEV"               > "$OUT/mode_pages.txt" 2>&1 || true   # drive only supports 6-byte MODE SENSE
 sg_logs --all "$DEV"                   > "$OUT/log_pages.txt" 2>&1 || true
 for id in 1 2 3 4 5 6; do
   len=$(sg_read_buffer --mode=3 --id=$id "$DEV" 2>/dev/null | awk '/capacity/{print $NF}')

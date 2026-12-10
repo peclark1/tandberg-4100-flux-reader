@@ -6,7 +6,7 @@ Design write-up: [docs/DESIGN.md](docs/DESIGN.md). Board photos: [docs/photos](d
 Status: decoder verified on synthetic flux only; capture hardware not yet brought up on a real drive.
 The Tandberg firmware image and manuals are referenced but not included (vendor copyright).
 
-Requires Python 3.9+, numpy (matplotlib optional for `analyze --png`, pyserial for the Teensy capture tool).
+Requires Python 3.9+, numpy (matplotlib optional for `analyze --png`, pyserial for the Teensy capture tool, capstone for `tools/hc11dis.py`).
 
 ## Layout
 | Path | What |
@@ -15,6 +15,8 @@ Requires Python 3.9+, numpy (matplotlib optional for `analyze --png`, pyserial f
 | `tests/test_roundtrip.py` | synthetic end-to-end tests — `python3 -m tests.test_roundtrip` |
 | `tools/sigrok_capture.sh` | Tier 1 capture with an FX2LP analyser at 24 MHz |
 | `tools/qfx_capture.py` | Tier 2 capture from the Teensy firmware |
+| `tools/fwcrc.py` | verify / re-stamp the microcode CRC |
+| `tools/hc11dis.py` | bank-aware 68HC11 disassembly of the microcode image |
 | `firmware/qicflux_t41/` | Teensy 4.1 timestamp capturer (reference; untested — see docs/BRINGUP.md) |
 | `scripts/drive_dump.sh` | inquiry, mode pages, READ BUFFER IDs 1–6 (EEPROM, RAM, registers) |
 | `scripts/passive_read.sh` | Mode A: drive reads the tape normally while you capture |
