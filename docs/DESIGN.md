@@ -1,0 +1,201 @@
+# Tandberg TDC 4100 raw flux capture and decode — design
+
+Dec 10, 2026 · Peter E. Clark (live version: [Claude Doc](https://claude.ai/artifact/TFn5caZy8L2p34NyTdvGxc))
+
+## Summary
+
+Plan: let the TDC 4100 position the head and run the tape, record its read pulses from the rear service header, and decode them in software to a SIMH `.tap`. The decoder exists and passes synthetic round-trip tests; the capture hardware is a design that still needs bring-up on the drive.
+
+- **Goal 1 — capture:** every flux transition the read channel sees on each track, including the drive's own re-read passes, at ≥ 24 MHz (Tier 1) or 150 MHz (Tier 2).
+- **Goal 2 — decode:** flux → bit cells → GCR → blocks → CRC → frame ECC → logical records → SIMH `.tap`, with unrecoverable records carrying SIMH's error flag.
+- **Goal 3 — beyond the drive:** merge several passes per track, recover blocks the firmware gives up on, and later read past end-of-data and off-track (forced-read mode).
+
+## What the board and manuals tell us
+
+Standard SLR mainboard (label: mainboard 4161-2, head 3538-0, sensor board 4157-1, capstan motor 4162-3, stepper 8003-0). The read chain is discrete and probe-able, and the drive exposes read-pulse and read-clock test points on its rear jumper header. Board photos: [`docs/photos/`](photos/).
+
+### Chips identified from the photos
+
+| Part | Marking | Role (from manual + typical use) |
+| --- | --- | --- |
+| MCU | MC68HC11F1FN4 | All drive control: head stepping, capstan supervision, tape holes, SCSI command handling. Vectors live in its internal 512-byte EEPROM at $FE00, not in the flash. |
+| Flash | AM29F010-120JC (128 KB PLCC32) | Firmware; same image as the dump (READ BUFFER ID 6 format, 131076 bytes) |
+| Main ASIC | Tandberg TDC1011A | SCSI controller, DMA, buffer manager, EDC/ECC, GCR formatter |
+| Analog/servo ASIC | Symbios/Tandberg TDC1018A (crystal beside it) | Data separator PLL; capstan servo reference, stepper and write-current control |
+| DRAM | Siemens HYB514171BJ-60 (256K×16) | 256 KB data buffer with parity |
+| Read channel | NE592, 2× TL714C, 74HCT86, LM358×2, LM393, discrete SOT-23 stages | Preamp/differentiator, AGC, zero-crossing + threshold qualification, edge-to-pulse forming |
+| DAC | MC144111DW (quad 6-bit, SPI) | MCU-set analog levels: AGC/threshold ("switchable read threshold"), probably write current |
+| Stepper driver | MC1413D (Darlington array) | Head-positioning stepper phases — log head steps here |
+| Misc | DM7406M ×3, 74AC05, 78L05/78L08 | Open-collector drivers, local regulators |
+
+### The rear service header is the tap point
+
+Reference manual Figure 4.3 (2×10 rear jumper field):
+
+| Signal | Manual's meaning | Use here |
+| --- | --- | --- |
+| RPLSTST | Read-pulse test | **Primary flux tap** — expected one pulse per qualified flux transition, before the PLL |
+| RCLK | Read clock from data separator | Validation: sample read data on it (clocked mode) |
+| RDTST | Read-data test | Validation: the drive's own separated bitstream |
+| BITSHITST* | Bit-shift test | Probe; possibly a timing-margin output |
+| BRDIN* / BRDOUT* | Serial in/out for the TDT 4120 BIRD test system | 68HC11 SCI — service protocol and bootstrap loading |
+| BOOT | — | Probably forces 68HC11 bootstrap mode (load code into RAM over SCI, flash untouched) |
+| TEST + SEL0–2 | Power-up test selection | **Never use codes 0, 1, 5 or 6 (burn-in, self-test 2, erase, write+erase) with a source tape** — they write. Wind/rewind (7) is safe. |
+
+Pin positions as drawn (top row, left→right, viewed from the rear): BRDOUT*, BRDIN*, RPLSTST, RCLK, key, PAR, SEL2, SEL1, SEL0, PWRTERM. Bottom row: TEST, then BOOT, RDTST, BITSHITST*, grounds as jumper partners. The drawing is ambiguous — confirm every pin with meter and scope.
+
+### Firmware image (tdc4100-0801.bin, not in this repo)
+
+- Identifies as `TANDBERG TDC 4200`, revision 08:01, built 12.11.96 — a family image with QIC-525/1000/2GB/1050 format strings.
+- Two 64 KB banks, header copies at 0x3A00 and 0x13400; `(c) Copyright WANG 1995`; probable stepper/capstan ramp tables near 0x1606C.
+- 4-byte trailer `2F46B5FD` did not match standard CRC-32 variants of the documented polynomial — work this out before any patched-firmware experiment.
+- READ BUFFER also returns CPU memory, HW registers, internal RAM, **the 512-byte internal EEPROM (vectors)** and external RAM — `scripts/drive_dump.sh` collects them.
+
+## Tape format facts the decoder relies on
+
+All formats: NRZI-recorded 0,2 GCR (4b/5b) — every flux interval is 1, 2 or 3 bit cells.
+
+| Format | Tracks | Speed | 1T | Block | CRC | ECC |
+| --- | --- | --- | --- | --- | --- | --- |
+| QIC-24 (read only) | 9 | 96 ips | 1042 ns | 512 + 4 address | CRC-16 | none |
+| QIC-120 | 15 | 96 ips | 833 ns | 512 + 4 address | CRC-16 | none (vendor variant exists) |
+| QIC-150 | 18 | 96 ips | 833 ns | 512 + 4 address | CRC-16 | none (same) |
+| QIC-525 | 26 | 120 ips | 417 ns | 1024 + 4 control | CRC-32 | 14 data + 2 ECC blocks / frame |
+
+- **Block:** preamble (run of '1' code bits) → marker `11111 00111` → data → control/address → CRC → postamble; no inter-block gaps. Valid GCR never has > 8 consecutive ones, so "≥ 16 ones then 00111" is an unambiguous sync.
+- **GCR:** 0→11001 1→11011 2→10010 3→10011 4→11101 5→10101 6→10110 7→10111 8→11010 9→01001 A→01010 B→01011 C→11110 D→01101 E→01110 F→01111; high nibble first, E9 first.
+- **CRC:** QIC-525 x³²+x²⁸+x²⁶+x¹⁹+x¹⁷+x¹⁰+x⁶+x²+1 (0x140A0445); QIC-150 x¹⁶+x¹²+x⁵+1. Preset all ones, over data then control/address, MSB first. Variants auto-detected.
+- **QIC-525 control field:** CB3 low nibble = block type; CB2 high nibble = track ÷ 2; 20-bit physical block address that never resets and survives rewrites.
+- **QIC-150 address:** byte 0 = track, control nibble, 20-bit block number from 1. Filemarks = data field of the invalid code `00101 00101`.
+- **Rewrites** keep their address; first good copy wins. **Serpentine:** even tracks BOT→EOT, odd EOT→BOT; bits arrive in recording order when the drive reads.
+
+## Flux capture hardware
+
+```mermaid
+flowchart LR
+  subgraph Drive["TDC 4100 mainboard (stock firmware, Mode A)"]
+    H[Read head] --> RC["Read chain<br/>NE592, TL714C, XOR"] --> DS["Data separator<br/>TDC1018A PLL"] --> F["Formatter, SCSI<br/>TDC1011A, 68HC11"]
+  end
+  RC -- "RPLSTST (flux)" --> P["Probe board<br/>74LVC2G17 @ 3.3 V<br/>optional toggle FF"]
+  DS -. "RCLK, RDTST (cross-check)" .-> P
+  P --> C["Capturer<br/>Tier 1: FX2 24 MHz<br/>Tier 2: Teensy 4.1 150 MHz"]
+  C -- USB --> PC["Host PC<br/>qicflux → .tap<br/>passive_read.sh"]
+  PC -- "SCSI READ" --> F
+```
+
+### Tap points, in order of preference
+
+1. **RPLSTST on the rear header** (no soldering). Confirm with a scope while reading a known-good QIC-150 tape: spacing clusters at ~833 / 1667 / 2500 ns. Measure pulse width.
+2. **Fallback:** TL714C comparator output or the 74HCT86 XOR output feeding TDC1018A; 220 Ω series resistor at the pad.
+3. **Validation channels:** RCLK + RDTST, the four MC1413D input phases, tape-hole sensor, write-gate (safety alarm — must never go active).
+4. **Future:** NE592 differential output into a ≥ 20 MS/s ADC for software peak detection.
+
+### Probe board (both tiers)
+
+- 74LVC2G17 Schmitt buffers at **3.3 V** from the capturer (5 V-tolerant inputs).
+- 100 Ω series at inputs, 33 Ω source termination at outputs; < 15 cm twisted pairs; common ground with the service-header GND.
+- **Pulse stretcher option:** if RPLSTST pulses are < ~60 ns, a 74LVC1G80/74 toggle flip-flop turns each pulse into a level change; capture both edges (`--edges both`).
+- Raw/toggled jumper per channel; LED on the write-gate channel.
+
+### Tier 1 — FX2LP analyzer at 24 MHz (~$10)
+
+Dmitry Brant's hardware; `tools/sigrok_capture.sh`. D0 = FLUX, D1 = RCLK, D2 = RDTST, D3 = write gate. ~10 samples per QIC-525 cell, ~20 per QIC-150 cell. ~24 MB/s → ~2.4 GB per 100 s track, ~60 GB per full QIC-525 tape.
+
+### Tier 2 — Teensy 4.1 timestamp capturer
+
+| Item | Design |
+| --- | --- |
+| Timebase | QuadTimer1 ch0, 150 MHz IPG clock, 6.67 ns (62 ticks per QIC-525 cell) |
+| FLUX input | Pin 10 = QTIMER1_TIMER0, capture both edges |
+| Data path | Capture → DMA request → eDMA copies CAPT (u16) into a 256 KB OCRAM ring (8 scatter-gather segments); no per-edge CPU work |
+| Wrap handling | BEACON every 200 µs: live counter + 64-bit CPU cycles + edges DMA'd; host unwraps exactly across gaps of any length (tested incl. DMA count races) |
+| Aux channels | Pins 2–9, pin-change IRQs stamped with CPU cycles, mapped to flux time via beacons |
+| Link | USB 2.0 HS serial; peak 4.8 MB/s, typical ~3 MB/s (~300 MB per QIC-525 track) |
+| Host | `tools/qfx_capture.py` → `.qfx` ([format](QFX.md)) |
+| Overrun | ~55 ms ring at peak; OVERRUN packet + re-anchor; decoder warns |
+
+Firmware (`firmware/qicflux_t41`) is an **untested reference**; items marked VERIFY are listed in [BRINGUP.md](BRINGUP.md). RP2040/RP2350 rejected (USB FS ~1 MB/s too slow for QIC-525); Greaseweazle rejected (index/revolution oriented, also FS).
+
+## Drive control modes
+
+### Mode A — passive piggyback (stock firmware, now)
+
+1. Cartridge on SAFE. Start the capturer, then `scripts/passive_read.sh /dev/nstN outdir` on a Linux host with a SCSI HBA.
+2. The drive does format detection from reference bursts, head positioning, serpentine turnarounds and retries; every pass is captured.
+3. Error Recovery page 01h: read retry count 1–24 (default 24); TB = 1 transfers unrecoverable blocks anyway. Retries include **multistep off-track alignment**, i.e. extra passes at different head offsets.
+4. The drive's own read is saved as the reference for validating the flux decode.
+
+Limits: stops at EOD, follows the firmware's track choice, may abandon a badly damaged track.
+
+### Mode B — forced read (later)
+
+| Route | How | Risk |
+| --- | --- | --- |
+| B1 Observe | Snapshot READ BUFFER IDs 1–5 during reads to find track/step/head-state variables | None |
+| B2 RAM-loaded helper | BOOT + BRDIN*/BRDOUT* → 68HC11F1 bootstrap; small RAM routine drives stepper/capstan via the ASIC registers | Low; needs register map from disassembly |
+| B3 Patched firmware | Vendor SCSI command (step to N, run direction D at speed S, read gate on, AGC fixed) via WRITE BUFFER mode 101b | Can brick; needs firmware CRC, EEPROM dump, reflash path for soldered PLCC32 |
+
+`qicflux` accepts `capture.bin:rev` for reverse-direction reads and merges any number of passes.
+
+## Decode pipeline to SIMH .tap
+
+~2× real time (100 s track ≈ 50 s).
+
+```
+python3 -m qicflux run trk*.bin --samplerate 24e6 --format qic525 -o tape.tap --report blocks.jsonl --heat
+python3 -m qicflux run trk*.qfx --format qic150 --record-size 512 -o tape.tap
+python3 -m qicflux analyze trk03.bin --samplerate 24e6 --format qic525 --png trk03.png
+python3 -m qicflux run cap.bin --samplerate 24e6 --clocked 1,2 --format qic525 -o drive_view.tap
+```
+
+1. **Import** (`fluxio.py`): sigrok binary, `.qfx`, CSV; streamed in chunks.
+2. **Clock recovery** (`pll.py`): 1T from the interval histogram, then 1T/2T/3T quantization against a centred 48-interval moving estimate, 3 refinement passes; tracks ±6 % ISV; > 3T flagged.
+3. **Sync + GCR + CRC** (`blocks.py`): ≥ 16 ones + `00111`, fixed-length decode, bulk numpy CRC, variant auto-lock.
+4. **Merge** (`assemble.py`): first CRC-good copy per physical address across all passes; bad blocks' addresses re-derived from good neighbours in time.
+5. **Frame ECC** (`ecc.py`): self-calibrating RS search (16 primitive polys × root offsets × order × CB3 coverage × frame phase) on complete good frames; rebuilds ≤ 2 blocks per frame; CRC-only fallback.
+6. **Logical rebuild:** QIC-02 fixed data → `--record-size` records; variable records from partial/end/short block types; filemarks/setmarks → tapemarks; cancel removes preceding filemark; filler/ident/EOR skipped; EOD → end-of-medium.
+7. **Unrecoverable data** emitted in place with SIMH class 8; damaged blocks between filemark/filler and filler/end inferred as filler.
+
+Outputs: `tape.tap`, per-block JSONL, per-window heat map CSV. QIC fixed tapes don't record host blocking: use `--record-size 512` unless the SIMH guest expects e.g. `10240` (Unix tar).
+
+## Validation plan and bring-up sequence
+
+The drive can write: make known-content test tapes on scratch cartridges first.
+
+### Already verified (synthetic, `tests/test_roundtrip.py`)
+
+| Test | Result |
+| --- | --- |
+| QIC-525 fixed, 24 MHz sigrok, 5 damaged blocks | 2 repaired by self-calibrated ECC; 1 uncorrectable frame → 6 bad records flagged |
+| + second `.qfx` capture with different damage | Merged output byte-exact |
+| QIC-525 variable records (77–5000 B) + filemarks | Byte-exact |
+| QIC-525 reverse-direction read (`:rev`) | Byte-exact |
+| QIC-150 with filemarks, 5 % jitter | Byte-exact |
+| Clocked mode (RCLK + data, QIC-150) | Byte-exact |
+| QFX unwrap across 0.9–50 ms gaps + DMA races | 0-tick error |
+
+### Bring-up on the real drive
+
+- [ ] `scripts/drive_dump.sh` — inquiry, mode pages, READ BUFFER IDs 1–6 (EEPROM vectors, model).
+- [ ] Scope the rear header during a known-good QIC-150 read: RPLSTST, RCLK, RDTST polarity/levels/pulse width; meter-check bottom row and ground.
+- [ ] Write test tapes (scratch QIC-150 and QIC-525): fixed `tar`, variable `dd` sizes 1/77/255/256/1023/1025/5000, filemarks, a setmark if possible.
+- [ ] Capture with Tier 1 in Mode A, decode, compare byte-for-byte with source and with the drive's read → settles CRC variant, ECC parameters, `--var-count`.
+- [ ] Cross-check with `--clocked` on RCLK/RDTST.
+- [ ] Then real tapes: ≥ 2 passes each, `qicflux run` on all passes, check JSONL for bad addresses.
+- [ ] Tier 2: build probe board + Teensy, clear VERIFY items, compare against Tier 1.
+
+## Open questions and risks
+
+| Question | Why it matters | How it gets settled |
+| --- | --- | --- |
+| Is RPLSTST raw qualified pulses, always enabled, how wide? | Direct capture vs toggle FF; `--edges` | Scope during a QIC-150 read |
+| QIC-525 ECC parameters | Frame repair | Auto-calibrated; confirm on a test tape |
+| Short variable block byte-count location | Exact variable record lengths | Test tape with odd sizes; set `--var-count` (auto is UNVERIFIED) |
+| Firmware CRC (trailer 2F46B5FD) | Only for Mode B3 | Disassembly |
+| Image says TDC 4200 | Feature set, RE accuracy | `sg_inq` + mainboard 4161-2 |
+| Teensy VERIFY items | Tier 2 works at all | BRINGUP.md; Tier 1 fallback |
+| Fragile media | Every pass wears the tape | Retension, clean head, capture valuable tapes ≥ 2× in the first session |
+
+**Safety:** cartridge on SAFE always; never self-test 2 or TEST-jumper erase/write modes with a source tape; keep the write-gate monitor connected and stop if it toggles.
+
+Sources: Tandberg *SLR (TDC 4000) Series Reference Manual*, Aug 97 (430508); Tandberg *TDC 4000 Series SCSI-2 Interface Functional Specifications*, May 97 (423042); board photos and firmware image; [Dmitry Brant, Mini QIC universal reader](https://dmitrybrant.com/2026/11/28/mini-qic-universal-reader).

@@ -1,0 +1,119 @@
+"""Streaming decode: flux chunks -> blocks, with carry-over so blocks spanning chunk edges survive."""
+from __future__ import annotations
+
+import csv
+from typing import Iterable, List, Optional
+
+import numpy as np
+
+from . import formats as F
+from .blocks import BlockDecoder, find_markers
+from .pll import recover, estimate_cell
+
+CARRY_TRANSITIONS = 20000   # > one QIC-525 block (10.3 kbit -> ~6.5k transitions)
+
+
+def decode_capture(chunks: Iterable, fmt: F.Fmt, capture: str = "", reverse: bool = False,
+                   cell_hint: Optional[float] = None, heat_csv: Optional[str] = None,
+                   heat_window_s: float = 0.25, log=print) -> List:
+    """Decode one capture file.  reverse=True for a track read in the opposite direction to how it
+    was written (forced-read mode only - in normal drive operation the data arrive in recording order)."""
+    dec = BlockDecoder(fmt, capture)
+    out = []
+    carry = np.zeros(0, dtype=np.int64)
+    tick_hz = None
+    cell = cell_hint
+    heat_rows = []
+    all_chunks = list(chunks) if reverse else chunks
+    if reverse:
+        # reverse time: mirror timestamps so the decoder sees the bitstream in recording order
+        allt = np.concatenate([c.ticks for c in all_chunks])
+        tick_hz = all_chunks[0].tick_hz
+        allt = (allt[-1] - allt[::-1])
+        step = 8 * 1024 * 1024
+        all_chunks = [type(all_chunks[0])(allt[i:i + step], tick_hz, {}) for i in range(0, len(allt), step)]
+    it = iter(all_chunks)
+    nxt = next(it, None)
+    while nxt is not None:
+        ch, nxt = nxt, next(it, None)
+        final = nxt is None
+        tick_hz = ch.tick_hz
+        t = np.concatenate((carry, ch.ticks))
+        if len(t) < 64 and not final:
+            carry = t
+            continue
+        if len(t) < 64:
+            break
+        if cell is None:
+            nominal = fmt.cell_s * tick_hz
+            cell = estimate_cell(np.diff(t[: 200000]).astype(float), nominal)
+            log(f"{capture}: bit cell {cell:.2f} ticks = {cell / tick_hz * 1e9:.1f} ns "
+                f"(nominal {fmt.name} {nominal / tick_hz * 1e9:.1f} ns, speed {nominal / cell * 100:.1f} %)")
+        bo = recover(t, cell)
+        starts = find_markers(bo.bits)
+        if not final and len(t) > CARRY_TRANSITIONS:
+            # blocks starting inside the carry region are decoded again with the next chunk
+            limit_bit = bo.one_pos[len(t) - CARRY_TRANSITIONS - 1]
+            starts = starts[starts < limit_bit]
+            carry = t[-CARRY_TRANSITIONS:]
+        else:
+            carry = np.zeros(0, dtype=np.int64)
+        blks = dec.decode(bo.bits, starts, bo.one_pos, bo.one_tick, bo.cell, bo.err)
+        out.extend(blks)
+        if heat_csv:
+            heat_rows += _heat(bo, blks, tick_hz, heat_window_s)
+    if heat_csv and heat_rows:
+        with open(heat_csv, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["t_s", "transitions", "cell_ns", "phase_rms", "violations_pct", "blocks", "crc_ok"])
+            for r in sorted(set(heat_rows)):
+                w.writerow(r)
+    good = sum(b.crc_ok for b in out)
+    log(f"{capture}: {len(out)} blocks found, {good} CRC-good, CRC variant {dec.crcv.name}")
+    return out
+
+
+def _heat(bo, blks, tick_hz, win_s):
+    if len(bo.one_tick) == 0:
+        return []
+    t = bo.one_tick / tick_hz
+    bins = np.floor(t / win_s).astype(np.int64)
+    rows = []
+    bt = np.array([b.start_tick / tick_hz for b in blks]) if blks else np.zeros(0)
+    bok = np.array([b.crc_ok for b in blks]) if blks else np.zeros(0, bool)
+    for w in np.unique(bins):
+        m = bins == w
+        kk = bo.k[m]
+        inb = (np.floor(bt / win_s) == w) if len(bt) else np.zeros(0, bool)
+        rows.append((round(w * win_s, 3), int(m.sum()), round(float(np.median(bo.cell[m]) / tick_hz * 1e9), 1),
+                     round(float(np.sqrt(np.mean(bo.err[m] ** 2))), 3),
+                     round(float(np.mean(kk > 3) * 100), 3), int(inb.sum()), int(bok[inb].sum()) if len(bt) else 0))
+    return rows
+
+
+def decode_clocked(chunks, fmt: F.Fmt, capture: str = "", log=print) -> List:
+    """Decode a bitstream recovered by the drive's own data separator (RCLK + read data).
+    Useful to identify tap points and as an independent cross-check of the flux decode."""
+    from .pll import Bits
+    dec = BlockDecoder(fmt, capture)
+    out = []
+    carry_b = np.zeros(0, np.uint8)
+    carry_t = np.zeros(0, np.int64)
+    CARRY = fmt.payload_bits + 2000
+    for bits, ticks in chunks:
+        b = np.concatenate((carry_b, bits))
+        t = np.concatenate((carry_t, ticks))
+        pos = np.arange(len(b), dtype=np.int64)
+        z = np.zeros(len(b))
+        bo = Bits(b, pos, t, z + 1, z, np.ones(len(b), np.int64))
+        starts = find_markers(b)
+        starts = starts[starts < max(0, len(b) - CARRY)]
+        out += dec.decode(b, starts, pos, t, bo.cell, bo.err)
+        carry_b, carry_t = b[-CARRY:], t[-CARRY:]
+    # final tail
+    if len(carry_b):
+        pos = np.arange(len(carry_b), dtype=np.int64)
+        z = np.zeros(len(carry_b))
+        out += dec.decode(carry_b, find_markers(carry_b), pos, carry_t, z + 1, z)
+    log(f"{capture}: clocked decode {len(out)} blocks, {sum(b.crc_ok for b in out)} CRC-good")
+    return out
