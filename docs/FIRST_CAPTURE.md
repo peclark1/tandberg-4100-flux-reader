@@ -93,3 +93,17 @@ Results on the same captures:
 `full.bin` → SIMH .tap: 2,728 records, 0 bad, 2 tapemarks; the concatenated records are **byte-identical** to
 `test2m.bin` from offset 700,416 to the end — including block 3865, which the flux reader recovered on its own
 from the drive's retry passes. Synthetic regression: `tests/test_multipass.py` (QIC-150 and QIC-525).
+
+## Third capture — whole tape, from BOT (2026-12-10, `scripts/capture_tape_read.sh`)
+
+Rewind, capture confirmed streaming, then `dd bs=10240`: 23.4 s read, 600 MB capture at 24 MHz.
+
+| Check | Result |
+| --- | --- |
+| Drive's own read | sha256 8a5d8f6e… = original |
+| Flux decode | 4,383 block reads, 4,365 CRC-good first time (12 more via tracking-PLL retry); 4,098 unique addresses, all CRC-good |
+| SIMH .tap | 4,096 records, 0 bad, 2 tapemarks, 2,097,152 bytes |
+| .tap records vs `test2m.bin` | **byte-identical, whole file** |
+
+Decode time 12 s. The full read path — RPLSTST flux → bits → blocks → CRC → SIMH .tap — is verified end to end on
+QIC-150 hardware.
