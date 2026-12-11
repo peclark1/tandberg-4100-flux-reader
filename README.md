@@ -9,6 +9,9 @@ pin 5 at 24 MHz decodes to 4,098 CRC-good blocks and a `.tap` whose 4,096 record
 original 2 MB file. A dropout block that never read cleanly on any single pass was rebuilt from the drive's
 retry passes. QIC-525 decoding is tested on synthetic flux only (no QIC-525 cartridge yet).
 
+**2026-12-11: first read pass with no SCSI command** — the drive's service port moved the tape and 1,643
+blocks decoded from one continuous, retry-free pass ([docs/SERVICE_PORT.md](docs/SERVICE_PORT.md)).
+
 - Visual report (flux trace → bits → bytes, pulse timing, tape speed, decoded block): open
   [docs/showcase/flux-capture-report.html](docs/showcase/flux-capture-report.html) after downloading it
   (GitHub shows HTML as source).

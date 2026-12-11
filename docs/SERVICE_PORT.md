@@ -282,3 +282,20 @@ and the tape moved. **RPLSTST (pin 5) carried flux immediately, with no SCSI rea
 (nominal 833), pin 10 and pin 8 active as during reads. The analyzer stopped 0.5 s after the tape started, so
 the script stopped the tape; the 0.5 s captured is the lead-in before block 1 (mixed intervals, then a clean
 1-cell preamble) — no block yet. Next: a longer capture.
+
+### First non-SCSI read pass (2026-12-11) — working
+
+At 24 MHz the FX2 analyzer kept quitting ~0.5 s after the motor started; at **16 MHz** it ran through.
+`scripts/service_motion_capture.sh` (motion runner started before the analyzer, default 16 MHz), scratch
+QIC-120 cartridge from BOT, 8 s forward via service command `$40`, stopped by `$42`:
+
+- bit cell 834.2 ns (nominal 833.3, speed 99.9 %); first block 1.57 s after capture start
+- **1,643 blocks (addresses 1–1643) decoded in one continuous pass, no SCSI command, no retries, no stops**
+- 1,641 CRC-good and **byte-identical to `test2m.bin`**; blocks 230–231 CRC-bad in this pass (~100 GCR errors
+  each; they read clean in the SCSI whole-tape capture) — exactly what a second pass and the multi-pass
+  merge are for
+- capture `data/captures/2026-12-11_service_forward_8s_16MHz.bin.xz`, outputs `data/decoded/service_forward_8s.*`
+
+This is the core of the no-retry reader: the drive's own motion commands stream the tape past the head and
+pin 5 carries every block. Still to add: head seek to other tracks (`$7ACF`), reverse passes, and running a
+whole track end to end.
