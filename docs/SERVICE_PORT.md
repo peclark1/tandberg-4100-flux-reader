@@ -244,3 +244,33 @@ Takeaways: after a space the drive reads ahead about 210 blocks into its buffer 
 `dd` returned instantly); a physical tape-position counter exists at $3563; the motion log at $37BB will show
 what each SCSI command does on tape. The track number is not identified yet — all data on this tape is on
 track 0.
+
+## Tape-motion layer (static analysis, 2026-12-11)
+
+| Item | Where | What it is |
+| --- | --- | --- |
+| `$28A0` | RAM, shadow of PORTA (`$00`) | motor/drive control lines; every change is logged. **PA6 (bit 6) = direction**: 1 forward (position counts up), 0 reverse. PA3/PA4/PA5 other control lines |
+| `$9359/$939E/$93BF/$9404/$937A/$93E0/$938C/$93F2` | bank 1 | clear/set PA3, PA4, PA6, PA5 (with log codes 1–4) |
+| `$9457` | bank 1 | event logger → 7-byte records at `$37BB…` (code, caller, `$3404`, TCNT, `$28A0`); pointer `$389C` |
+| TIC1 interrupt → `$6F2A` | bank 1 | tachometer edge: physical position `$3563` ± 1 by PA6 |
+| `$7444` | bank 1 | start the capstan with speed index `$2880` (ramp tables at `$6BE1–$6D26`) |
+| `$757C`, `$709A` | bank 1 | stop; stop and wait until stopped |
+| `$71FD` / `$71B6` | bank 1 | start **forward** / **reverse** with BOT/EOT zone checks (`$2016`) |
+| `$7ACF` (A = track) | bank 1 | **seek the head to track A** (table + offsets → stepper target via `$7830`), sets `$0066` |
+| `$0066` | RAM | **current track** |
+| `$3713` | RAM | last track index (14 on this QIC-120 cartridge = 15 tracks; 17 = QIC-150) |
+| `$205E` | RAM | the format's read/write speed index (5 here); `$2880` = speed used for the next start |
+| `$2016` | RAM | tape zone (3 at BOT, 6 mid-tape; 8/9 near EOT block forward motion) |
+
+Service commands in group 2 are motion commands:
+
+| Cmd | Does | Notes |
+| --- | --- | --- |
+| `$40` | start **forward** (via `$71FD`), wait until at speed | deferred; refused if the drive is busy |
+| `$41` | start **reverse** (via `$71B6`), wait until at speed | |
+| `$42` | **stop** and wait until stopped | |
+| `$43` / `$44` | forward / reverse at the format speed `$205E`, then `$43` steps the head through tracks 0…`$3713` (`$7C95` → `$7ACF`) | a head-stepping test |
+| `$45` / `$46` | set / clear PA6 and start (`$70B2`) without zone checks | avoid |
+
+None of these enables write current. Whether the read channel (RPLSTST) is active while the tape is moved this
+way is the next thing to test on the drive.

@@ -121,13 +121,14 @@ def check_addr(a, force):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("dev")
-    ap.add_argument("cmd", choices=["unlock", "lock", "peek", "dump", "verify"])
+    ap.add_argument("cmd", choices=["unlock", "lock", "peek", "dump", "verify", "motion"])
     ap.add_argument("args", nargs="*")
     ap.add_argument("--baud", type=int, default=19200)
     ap.add_argument("--bank", type=int, choices=[0, 1])
     ap.add_argument("--timeout", type=float, default=0.5)
     ap.add_argument("--force", action="store_true")
     ap.add_argument("-v", "--verbose", action="store_true", help="show every byte sent/received")
+    ap.add_argument("--yes", action="store_true", help="confirm a command that moves the tape")
     a = ap.parse_args()
     p = Port(a.dev, a.baud, a.timeout, a.verbose)
 
@@ -162,6 +163,17 @@ def main():
                 print(f"\r{i + 1}/{n} bytes, {(i + 1) / (time.time() - t0):.0f} B/s", end="", file=sys.stderr)
         open(path, "wb").write(buf)
         print(f"\nwrote {len(buf)} bytes to {path}" + (f" ({p.recovered} serial errors recovered)" if p.recovered else ""))
+        return
+    if a.cmd == "motion":
+        # group 2 motion commands (docs/SERVICE_PORT.md): zone-checked start forward/reverse, stop
+        codes = {"forward": 0x40, "reverse": 0x41, "stop": 0x42}
+        if not a.args or a.args[0] not in codes:
+            sys.exit("motion forward|reverse|stop")
+        if a.args[0] != "stop" and not a.yes:
+            sys.exit("this moves the tape: use a write-protected scratch cartridge, keep the host idle, add --yes")
+        p.s.timeout = 15          # deferred: replies once the tape is at speed / stopped
+        r = p.xfer(bytes([codes[a.args[0]]]), 1)
+        print(f"{a.args[0]}: reply {r.hex() or '(nothing)'} {STATUS.get(r[0], '') if r else ''}")
         return
     if a.cmd == "verify":
         img = open(a.args[0] if a.args else IMAGE, "rb").read()
