@@ -144,8 +144,23 @@ Unimplemented ($5648 → `81`): $00, $01, $02, $05, $07, $21, $22, $23, $29, $64
 | $F6 | $6683 | 0 | 48 | immediate (in ISR) |  |
 | $F7 | $65C9 | 0 | 48 | immediate (in ISR) |  |
 
-Groups 0–5 (most deferred) look like drive functions — motion, head, test sequences — and are the next thing to
-work out; groups 6–7 (immediate) are the monitor.
+Groups 6–7 (immediate) are the monitor. First pass over groups 0–5 (static analysis, 2026-12-11; a call-graph
+scan of which I/O each handler can reach):
+
+| Group | What the handlers do | Evidence |
+| --- | --- | --- |
+| 0 ($03, $04, $06, $08, $0B) | reach the drive-control ASIC ($0800–$081B) and the buffer/DMA block ($0600, $0809) | prime candidates for motion / head / read-channel functions |
+| 1 ($20, $24–$2A) | post a task number to the main loop through bank 1 $4D34 (e.g. $20 → task 6, $27 → task 8); $27/$2A take a 1-byte argument | looks like the tester's "run function N" entry |
+| 2 ($40–$46) | thin wrappers into bank 1 $578C / $709A / $704F / $70D2 / $937A / $93E0 | not yet identified |
+| 3 ($62, $63) | touch $0601/$0602/$0607 | buffer / formatter status |
+| 4 ($8B, $8D) | reach the ASIC $0800–$081B and $0600–$0609 | test sequences; `$8C` = keyed loader (never send) |
+| 5 ($A0–$AC) | read/write an 84-entry parameter table at $391F (`$A0`: value, index) | drive parameters (likely the EEPROM-backed set) |
+
+Other I/O seen: $0400/$0401 is the SCSI controller (index register / data); `$D2`/`$D3` read/write it.
+
+Next: name the bank 0 task table behind $4D34 and the ASIC registers, using RAM snapshots taken through the port
+before and after ordinary SCSI operations (rewind, load, space, read) to see which variables track motion,
+direction and track number.
 
 ## Measurements
 
