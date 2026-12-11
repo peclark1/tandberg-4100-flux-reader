@@ -5,7 +5,7 @@ was used by Tandberg's TDT 4120 "BIRD" tester. Decoded from firmware rev 07:08 (
 $1E47 receive handler, $1E0C argument collector). **It is a debug monitor: peek, poke and call** — which makes
 the "RAM-loaded helper" plan (DESIGN.md Mode B2) possible without the BOOT pin and without touching flash.
 
-Status: **decoded from firmware only — not yet tried on the drive.** Client: `tools/svcport.py` (read-only).
+Status: **working on the drive (2026-12-11)** — unlock answered `00` at 19,200 baud. Client: `tools/svcport.py` (read-only).
 
 ## Link
 
@@ -153,7 +153,24 @@ work out; groups 6–7 (immediate) are the monitor.
 - Same day, 4.7 kΩ pull-up from pin 1 to +5 V: **pin 1 = 0.114 V** at idle (≈1 mA sunk, a saturated transistor).
   → **pin 1 is an inverted, open-collector output**: idle (mark) = low, data bits pull up through the resistor.
   Keep the pull-up permanently and invert the line before the adapter's RX. Pin 3 idling at 0 V suggests the
-  input is inverted too (adapter TX must idle low); the first unlock attempt with the analyzer will confirm it.
+  input is inverted too (adapter TX must idle low).
+- **First contact, 2026-12-11: unlock replied `00` at 19,200 baud** → E = 3.6864 MHz, MCU crystal 14.7456 MHz;
+  both lines inverted (confirmed).
+
+### Working connection: a USB-RS232 adapter
+
+RS-232 is already inverted relative to TTL and its receivers switch at ~1 V, so a plain USB-RS232 adapter
+talks to the drive directly, with a pull-up on the drive's output and a clamp on its input:
+
+| DB9 | Signal | Connection |
+| --- | --- | --- |
+| 2 | RXD | drive pin 1 (OUT), plus 4.7 kΩ pull-up from pin 1 to +5 V |
+| 3 | TXD | 4.7 kΩ in series → drive pin 3 (IN); at pin 3, 1N914/1N4148 to GND (stripe at pin 3) and to +5 V (stripe at +5 V) |
+| 5 | GND | drive pin 12 |
+
++5 V from the drive's power connector or any USB 5 V source with grounds tied. The clamp keeps the adapter's
+±6–12 V swing at −0.6…+5.6 V on pin 3. (Inverting via the FT232R EEPROM failed: the three FT232R adapters tried
+were clones, serial `A50285BI`, that ignore EEPROM writes.)
 
 ## First contact (read-only)
 
