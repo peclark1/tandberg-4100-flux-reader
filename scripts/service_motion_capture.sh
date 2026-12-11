@@ -18,7 +18,10 @@ DIR=${3:-forward}
 PORT=${PORT:-/dev/ttyUSB1}
 PY=${PY:-$HOME/venvs/tdc/bin/python}
 TAPE=${TAPE:-/dev/nst0}
-RATE=${RATE:-16m}       # 24 MHz overflows the FX2 analyzer once the motor starts under service control
+RATE=${RATE:-16m}
+PRIME=${PRIME:-1}            # 1: rewind + one-block SCSI read first (sets speed + read channel)
+START_REWIND=${START_REWIND:-1}
+END_REWIND=${END_REWIND:-1}       # 24 MHz overflows the FX2 analyzer once the motor starts under service control
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 SVC="$PY $HERE/tools/svcport.py $PORT"
 GO="${OUT%.bin}.go"
@@ -31,11 +34,15 @@ lt=/sys/bus/usb-serial/devices/$(basename "$PORT")/latency_timer
 
 echo "== unlock service port"
 $SVC unlock | grep -q "reply 00" || { echo "service port did not unlock - check adapter/port"; exit 1; }
-echo "== prime: read one block over SCSI so the drive sets its read speed and read channel for this cartridge"
-sudo mt -f "$TAPE" rewind || { echo "rewind failed"; exit 1; }
-sudo dd if="$TAPE" of=/dev/null bs=512 count=1 2>/dev/null || echo "   (prime read reported an error - continuing)"
-echo "== rewind"
-sudo mt -f "$TAPE" rewind || { echo "rewind failed"; exit 1; }
+if [ "$PRIME" = 1 ]; then
+    echo "== prime: read one block over SCSI so the drive sets its read speed and read channel for this cartridge"
+    sudo mt -f "$TAPE" rewind || { echo "rewind failed"; exit 1; }
+    sudo dd if="$TAPE" of=/dev/null bs=512 count=1 2>/dev/null || echo "   (prime read reported an error - continuing)"
+fi
+if [ "$START_REWIND" = 1 ]; then
+    echo "== rewind"
+    sudo mt -f "$TAPE" rewind || { echo "rewind failed"; exit 1; }
+fi
 $SVC speed | sed 's/^/   /'
 $SVC speed | grep -q "= \([0-9]\), next start will use (\$2880) = \1$" || \
     { echo "== motor speed index does not match the cartridge - not moving the tape"; exit 1; }
@@ -73,8 +80,7 @@ for attempt in 1 2 3; do
     break
 done
 $SVC motion stop >/dev/null 2>&1          # belt and braces
-echo "== rewind"
-sudo mt -f "$TAPE" rewind
+if [ "$END_REWIND" = 1 ]; then echo "== rewind"; sudo mt -f "$TAPE" rewind; fi
 rm -f "$GO"
 case "$RESULT" in
     ok) echo "== result: OK - $DIR for $SECS s under service control, captured";;
