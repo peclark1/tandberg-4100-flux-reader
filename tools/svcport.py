@@ -121,7 +121,7 @@ def check_addr(a, force):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("dev")
-    ap.add_argument("cmd", choices=["unlock", "lock", "peek", "dump", "verify", "motion"])
+    ap.add_argument("cmd", choices=["unlock", "lock", "peek", "dump", "verify", "motion", "speed"])
     ap.add_argument("args", nargs="*")
     ap.add_argument("--baud", type=int, default=19200)
     ap.add_argument("--bank", type=int, choices=[0, 1])
@@ -163,6 +163,22 @@ def main():
                 print(f"\r{i + 1}/{n} bytes, {(i + 1) / (time.time() - t0):.0f} B/s", end="", file=sys.stderr)
         open(path, "wb").write(buf)
         print(f"\nwrote {len(buf)} bytes to {path}" + (f" ({p.recovered} serial errors recovered)" if p.recovered else ""))
+        return
+    if a.cmd == "speed":
+        # $2880 = speed index the next motor start uses (bank 1 $7444); $205E = this cartridge's read speed.
+        # `speed` shows both; `speed fix --yes` writes $205E into $2880 (service poke $C0: lo, hi, data).
+        fmt, cur = p.peek(0x205E), p.peek(0x2880)
+        print(f"read speed for this cartridge ($205E) = {fmt}, next start will use ($2880) = {cur}")
+        if a.args and a.args[0] == "fix":
+            if cur == fmt:
+                print("already equal - nothing to do"); return
+            if not (1 <= fmt <= 6):
+                sys.exit(f"$205E = {fmt} is not a valid speed index (1..6) - not writing")
+            if not a.yes:
+                sys.exit("this writes drive RAM ($2880): add --yes")
+            r = p.command(0xC0, bytes([0x80, 0x28, fmt]), 1)
+            now = p.peek(0x2880)
+            print(f"poke reply {r.hex() or '(nothing)'}; $2880 now {now}")
         return
     if a.cmd == "motion" and a.args and a.args[0] == "run":
         # motion run DIRECTION SECONDS GOFILE: open the port now, wait for GOFILE to appear, then move the

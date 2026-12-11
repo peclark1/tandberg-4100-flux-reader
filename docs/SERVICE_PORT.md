@@ -299,3 +299,11 @@ QIC-120 cartridge from BOT, 8 s forward via service command `$40`, stopped by `$
 This is the core of the no-retry reader: the drive's own motion commands stream the tape past the head and
 pin 5 carries every block. Still to add: head seek to other tracks (`$7ACF`), reverse passes, and running a
 whole track end to end.
+
+### Speed index matters (2026-12-11)
+
+After a PC reboot (and likely a drive power cycle) the same `$40` forward ran the tape much faster: pin 5 at
+~2.4 M pulses/s instead of ~0.77 M, RCLK unlocked, no decodable blocks. `$40` starts the motor with the speed
+index in `$2880`; the good pass had `$2880` = `$205E` = 5 (this cartridge's read speed) left over from SCSI reads.
+`svcport.py speed` shows both; `speed fix --yes` copies `$205E` into `$2880` with the `$C0` poke — the first
+RAM write through the port, limited to that one byte.
