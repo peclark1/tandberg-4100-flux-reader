@@ -158,6 +158,8 @@ work out; groups 6–7 (immediate) are the monitor.
   input is inverted too (adapter TX must idle low).
 - **First contact, 2026-12-11: unlock replied `00` at 19,200 baud** → E = 3.6864 MHz, MCU crystal 14.7456 MHz;
   both lines inverted (confirmed).
+- `svcport.py verify`: flash bytes read through the port in both banks (reset vectors, dispatcher tables,
+  unlock key, reset code) **match the firmware image**; `peek 0E47 10` returns the EEPROM serial `SN41413055`.
 
 ### Working connection: a USB-RS232 adapter
 
