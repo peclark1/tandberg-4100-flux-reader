@@ -37,6 +37,14 @@ reverse-direction reads, `--clocked CLK,DATA` to decode the drive's own RCLK/RDT
 
 Bad records are written with SIMH error class 8; check `blocks.jsonl` for which physical blocks failed.
 
+## Rear service header pinout
+
+![TDC 4100 rear service header pinout](docs/header-pinout.svg)
+
+Odd pins are the top row on the drive, even pins the bottom row. Pin 5 (RPLSTST, raw flux) and pin 7 (RCLK) are
+confirmed with the logic analyzer; pins 4, 8 and 10 were seen but are not yet identified. Never ground TEST (pin 2)
+or pin 6 at power-up. Regenerate with `python3 tools/make_pinout_svg.py`.
+
 ## Status (2026-12-10)
 
 Verified on real hardware: a 60 s RPLSTST capture of a QIC-150 tape decodes to 2,730 CRC-good blocks, and the

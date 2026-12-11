@@ -1,5 +1,8 @@
 # Bring-up checklist
 
+![Rear service header pinout](header-pinout.svg)
+
+
 ## Safety
 - Cartridge write-protect = SAFE, always.  Never TEST-jumper codes 0, 1, 5, 6 or SEND DIAGNOSTICS self-test 2 with a source tape.
 - Keep the write-gate monitor channel wired; abort if it ever changes state.
