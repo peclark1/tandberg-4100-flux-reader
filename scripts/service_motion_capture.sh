@@ -4,7 +4,7 @@
 # the runner sends "motion forward", waits N seconds, sends "motion stop" -> stop analyzer -> rewind.
 #
 #   usage: scripts/service_motion_capture.sh OUT.bin [SECONDS] [forward|reverse]   (default 8 s forward)
-#   env:   PORT=/dev/ttyUSB1  PY=~/venvs/tdc/bin/python  TAPE=/dev/nst0  RATE=24m
+#   env:   PORT=/dev/ttyUSB1  PY=~/venvs/tdc/bin/python  TAPE=/dev/nst0  RATE=16m
 #
 # No new process starts while the analyzer streams (the FX2 analyzer overflows and quits if the PC stalls).
 # Safety: write-protected scratch cartridge, host idle. The tape only moves after the capture is growing; the
@@ -16,7 +16,7 @@ DIR=${3:-forward}
 PORT=${PORT:-/dev/ttyUSB1}
 PY=${PY:-$HOME/venvs/tdc/bin/python}
 TAPE=${TAPE:-/dev/nst0}
-RATE=${RATE:-24m}
+RATE=${RATE:-16m}       # 24 MHz overflows the FX2 analyzer once the motor starts under service control
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 SVC="$PY $HERE/tools/svcport.py $PORT"
 GO="${OUT%.bin}.go"
