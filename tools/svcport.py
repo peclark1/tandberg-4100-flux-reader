@@ -164,6 +164,40 @@ def main():
         open(path, "wb").write(buf)
         print(f"\nwrote {len(buf)} bytes to {path}" + (f" ({p.recovered} serial errors recovered)" if p.recovered else ""))
         return
+    if a.cmd == "motion" and a.args and a.args[0] == "run":
+        # motion run DIRECTION SECONDS GOFILE: open the port now, wait for GOFILE to appear, then move the
+        # tape for SECONDS and stop. Started before a capture so no process starts while the analyzer
+        # streams. Always stops on exit, SIGTERM or Ctrl-C.
+        import signal
+        direction, secs, gofile = a.args[1], float(a.args[2]), a.args[3]
+        if not a.yes:
+            sys.exit("this moves the tape: add --yes")
+        code = {"forward": 0x40, "reverse": 0x41}[direction]
+        moving = [False]
+
+        def stop(signum=None, _frame=None):
+            if moving[0]:
+                p.s.timeout = 15
+                r = p.xfer(b"\x42", 1)
+                why = "timer" if signum is None else "signal"
+                print(f"stop ({why}): reply {r.hex() or '(nothing)'}", flush=True)
+                moving[0] = False
+            sys.exit(0)
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
+        print(f"ready, waiting for {gofile}", flush=True)
+        while not os.path.exists(gofile):
+            time.sleep(0.05)
+        p.s.timeout = 15
+        moving[0] = True
+        r = p.xfer(bytes([code]), 1)
+        print(f"{direction}: reply {r.hex() or '(nothing)'} {STATUS.get(r[0], '') if r else ''}", flush=True)
+        if r != b"\x00":
+            stop()
+        t_end = time.time() + secs
+        while time.time() < t_end:
+            time.sleep(0.05)
+        stop()
     if a.cmd == "motion":
         # group 2 motion commands (docs/SERVICE_PORT.md): zone-checked start forward/reverse, stop
         codes = {"forward": 0x40, "reverse": 0x41, "stop": 0x42}
