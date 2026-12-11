@@ -42,6 +42,13 @@ class Port:
     def __init__(self, dev, baud, timeout, log):
         import serial
         self.s = serial.Serial(dev, baud, bytesize=8, parity="N", stopbits=1, timeout=timeout)
+        # FTDI adapters hold received bytes up to 16 ms; 1 ms makes each command ~3 ms instead of ~32 ms
+        lt = f"/sys/bus/usb-serial/devices/{os.path.basename(dev)}/latency_timer"
+        try:
+            if int(open(lt).read()) > 1:
+                print(f"tip: echo 1 | sudo tee {lt}   (faster dumps)", file=sys.stderr)
+        except (OSError, ValueError):
+            pass
         self.log = log
         time.sleep(0.1)
         self.s.reset_input_buffer()
@@ -56,12 +63,13 @@ class Port:
 
     def command(self, cmd: int, args: bytes, nreply: int) -> bytes:
         """A command with arguments is acknowledged with 00 right after the command byte (firmware
-        bank 1 $1DFB); the arguments follow, then the command's own reply."""
+        bank 1 $1DFB) and then collects its arguments, so command and arguments go in one write and the
+        reply is the ack followed by the command's own reply."""
         if args:
-            ack = self.xfer(bytes([cmd]), 1)
-            if ack != b"\x00":
-                return ack + self.s.read(16)
-            return self.xfer(args, nreply)
+            r = self.xfer(bytes([cmd]) + args, 1 + nreply)
+            if r[:1] != b"\x00":
+                return r
+            return r[1:]
         return self.xfer(bytes([cmd]), nreply)
 
     def unlock(self):

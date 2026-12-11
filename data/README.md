@@ -65,3 +65,13 @@ Analysis: [docs/DRIVE_DUMP_ANALYSIS.md](../docs/DRIVE_DUMP_ANALYSIS.md).
 
 Dumps of the author's own drives, kept for preservation and analysis. The Tandberg manuals are cited in the docs
 but not included.
+
+## ram/ — RAM read through the service port (`tools/svcport.py dump`)
+
+| File | Range | State |
+| --- | --- | --- |
+| `2026-12-11_ram_internal_idle_notape.bin` | $0060–$03FF (928 B) | powered, idle, no cartridge |
+| `2026-12-11_ram_external_idle_notape.bin` | $2000–$3FFF (8 KB) | same |
+
+Compared with the READ BUFFER IDs 3 and 5 of dump 2 (drive in use the day before): 59 internal and 2,570
+external bytes differ — the live variables.
