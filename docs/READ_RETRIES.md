@@ -56,10 +56,28 @@ Re-run the script after every power cycle.
 
 ## Not possible without firmware changes
 
-- **0 retries**, or "skip the block and keep streaming": not offered by the firmware.
+- **0 retries**, or "skip the block and keep streaming": not offered by the firmware. Confirmed in the
+  firmware: the MODE SELECT check for page 01h at bank 0 **$B4B0** rejects a read retry count of 0 or > 24
+  (`LDAA 3,X ; BEQ err ; CMPA #24 ; BHI err`), and write retries 0 or > 16 the same way.
+- Poking the value in RAM instead: WRITE BUFFER only accepts the data buffer (ID 0) and microcode download, so
+  there is no SCSI route to the drive's RAM.
 - **Shorter back-up distance** per retry: the reposition length is fixed in firmware.
 
-Both would need a patched firmware (design Mode B3: [DESIGN.md](DESIGN.md#drive-control-modes)). The image CRC
+Both, and the real goal — **several non-stop passes over each track, no retries, every pass captured** —
+need control below the SCSI command set. Routes, safest first:
+
+1. **Service port (BRDIN*/BRDOUT*, pins 3/1):** the tester interface may already have read-test or motion
+   commands. Work out the 7-command protocol from the firmware (no risk), then talk to it with a 5 V USB-TTL
+   adapter.
+2. **RAM-loaded helper (68HC11 bootstrap):** load a small program into RAM over the service serial line that
+   runs the tape end to end on a chosen track with the read channel on and no error handling. Flash untouched.
+   Needs the drive-control ASIC register map from disassembly.
+3. **Patched firmware:** allow 0 retries, or skip a bad block without stopping. Simplest to describe, highest
+   risk.
+
+The decoder already merges any number of passes, so nothing changes on the capture side.
+
+Route 3 would need a patched firmware (design Mode B3: [DESIGN.md](DESIGN.md#drive-control-modes)). The image CRC
 is solved (`tools/fwcrc.py`), but flashing stays off the table until there is a tested recovery path for the
 soldered AM29F010 flash.
 
