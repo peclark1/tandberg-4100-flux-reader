@@ -18,7 +18,8 @@ blocks decoded from one continuous, retry-free pass ([docs/SERVICE_PORT.md](docs
 - Results and lessons from the real captures: [docs/FIRST_CAPTURE.md](docs/FIRST_CAPTURE.md)
 - Design write-up: [docs/DESIGN.md](docs/DESIGN.md) · bring-up: [docs/BRINGUP.md](docs/BRINGUP.md) ·
   drive/firmware analysis: [docs/DRIVE_DUMP_ANALYSIS.md](docs/DRIVE_DUMP_ANALYSIS.md) ·
-  protecting weak tapes: [docs/READ_RETRIES.md](docs/READ_RETRIES.md) ·
+  protecting weak tapes: [docs/READ_RETRIES.md](docs/READ_RETRIES.md) · read strategy for damaged cartridges:
+  [docs/READ_STRATEGY.md](docs/READ_STRATEGY.md) ·
   service port (peek/poke/call monitor): [docs/SERVICE_PORT.md](docs/SERVICE_PORT.md)
 - Captures, firmware dumps and decoded outputs: [data/](data/README.md)
 
