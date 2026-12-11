@@ -15,7 +15,8 @@ retry passes. QIC-525 decoding is tested on synthetic flux only (no QIC-525 cart
 - Results and lessons from the real captures: [docs/FIRST_CAPTURE.md](docs/FIRST_CAPTURE.md)
 - Design write-up: [docs/DESIGN.md](docs/DESIGN.md) · bring-up: [docs/BRINGUP.md](docs/BRINGUP.md) ·
   drive/firmware analysis: [docs/DRIVE_DUMP_ANALYSIS.md](docs/DRIVE_DUMP_ANALYSIS.md) ·
-  protecting weak tapes: [docs/READ_RETRIES.md](docs/READ_RETRIES.md)
+  protecting weak tapes: [docs/READ_RETRIES.md](docs/READ_RETRIES.md) ·
+  service port (peek/poke/call monitor): [docs/SERVICE_PORT.md](docs/SERVICE_PORT.md)
 - Captures, firmware dumps and decoded outputs: [data/](data/README.md)
 
 ## Rear service header pinout
@@ -66,6 +67,7 @@ sg3-utils (drive scripts), sigrok-cli.
 | `scripts/drive_dump.sh` | inquiry, mode pages, READ BUFFER IDs 1–6 (firmware, EEPROM, RAM, registers) |
 | `scripts/passive_read.sh` | simple drive read for use alongside a manual capture |
 | `tools/sigrok_capture.sh`, `tools/qfx_capture.py` | manual capture (FX2 / Teensy) |
+| `tools/svcport.py` | service-port client (unlock, peek, dump, verify; read-only) |
 | `tools/fwcrc.py`, `tools/hc11dis.py` | firmware CRC verify/re-stamp; bank-aware 68HC11 disassembly |
 | `tools/make_pinout_svg.py` | regenerates `docs/header-pinout.svg` |
 | `firmware/qicflux_t41/` | Teensy 4.1 timestamp capturer (reference design, untested) |

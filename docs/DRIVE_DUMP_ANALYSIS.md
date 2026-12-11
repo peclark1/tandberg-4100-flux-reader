@@ -84,7 +84,10 @@ SCI ISR: bank 1 $1EE6 → receive handler $1E47. Observations:
 - Commands dispatch through a 7-entry table at bank 1 $1F1D (`handler, flags` pairs: $1F97, $1F39, $1FA6,
   $1FAD, $1F9F, $1F6C, $1F41).
 
-Next: disassemble the 7 handlers and the frame parser ($1D71 / $1E0C) to recover command codes. Then talk to
+**Decoded:** see [SERVICE_PORT.md](SERVICE_PORT.md) — the "7-entry table" is group 2 of 8; the port is a
+peek/poke/call debug monitor behind an 8-byte unlock key.
+
+Original plan: disassemble the handlers and the frame parser ($1D71 / $1E0C) to recover command codes. Then talk to
 the drive over BRDIN*/BRDOUT* with a TTL USB-UART (check whether the lines are inverted) at the confirmed
 baud rate. If the protocol exposes memory read/write or motor/head commands, Mode B ("forced read") can be
 driven from the service port without modifying the flash.

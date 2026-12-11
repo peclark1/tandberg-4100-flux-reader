@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""TDC 4100 service-port (BRDIN*/BRDOUT*, rear header pins 3/1) client — read-only by default.
+
+Protocol (decoded from firmware rev 07:08, bank 1 $1D71/$1E47, see docs/SERVICE_PORT.md):
+  * 68HC11 SCI, 8N1, BAUD=$12 -> E/192 (19,200 baud if E = 3.6864 MHz; unconfirmed, use --baud).
+  * After reset the port is LOCKED: the first byte must be $8E, which is itself command $8E "unlock"
+    taking 8 argument bytes (the key). Correct key -> reply $00 and the port stays open until $8F or reset.
+  * Command byte = group<<5 | index; argument bytes follow; multi-byte values are sent LOW byte first.
+  * Replies: one status byte ($00 = OK; $81 unknown command, $87 bad argument, $85 busy, $82/$92 not
+    allowed now, $94 sync expected, $80/$84/$86/$8F serial errors). Data commands send $00 then the data.
+
+Commands used here:
+  $8E unlock (8 key bytes)        $8F lock
+  $C1 peek current bank (lo, hi)  -> 00, byte
+  $D4 peek with bank (lo, hi, bank) -> 00, byte
+Write/execute commands ($C0 poke, $C4 EEPROM write, $CA/$D6/$D0/$D7 call) are NOT exposed. $8C (switches
+baud and enters a keyed loader, probably firmware download) must never be sent.
+
+    python3 tools/svcport.py /dev/ttyUSB0 unlock
+    python3 tools/svcport.py /dev/ttyUSB0 peek FFFE 2 --bank 1      # expect 41 0C (RESET vector)
+    python3 tools/svcport.py /dev/ttyUSB0 verify                     # compare flash bytes with the image
+    python3 tools/svcport.py /dev/ttyUSB0 dump 2000 2000 ram.bin     # 8 KB external RAM
+"""
+import argparse
+import os
+import sys
+import time
+
+KEY = bytes([0x55, 0x00, 0xAA, 0xFF, 0x5F, 0xA0, 0x93, 0x6C])   # wire order
+STATUS = {0x00: "OK", 0x81: "unknown command", 0x87: "bad argument", 0x85: "busy (previous command running)",
+          0x82: "not allowed while drive busy", 0x92: "not allowed now", 0x94: "sync ($8E) expected",
+          0x8A: "not allowed / failed", 0x80: "serial error", 0x84: "serial error", 0x86: "serial error",
+          0x8F: "serial error"}
+# reading these has side effects (SCI/timer flags, ASIC registers): refused unless --force
+UNSAFE = [(0x0000, 0x005F), (0x0800, 0x08FF)]
+IMAGE = os.path.join(os.path.dirname(__file__), "..", "data", "firmware", "TDC4100_rev07-08_SN41413055_rbid6.bin")
+
+
+class Port:
+    def __init__(self, dev, baud, timeout, log):
+        import serial
+        self.s = serial.Serial(dev, baud, bytesize=8, parity="N", stopbits=1, timeout=timeout)
+        self.log = log
+        time.sleep(0.1)
+        self.s.reset_input_buffer()
+
+    def xfer(self, out: bytes, nreply: int) -> bytes:
+        self.s.write(out)
+        self.s.flush()
+        r = self.s.read(nreply)
+        if self.log:
+            print(f"  > {out.hex(' ')}   < {r.hex(' ') or '(nothing)'}", file=sys.stderr)
+        return r
+
+    def unlock(self):
+        r = self.xfer(bytes([0x8E]) + KEY, 1)
+        return r
+
+    def peek(self, addr, bank=None):
+        if bank is None:
+            r = self.xfer(bytes([0xC1, addr & 0xFF, addr >> 8]), 2)
+        else:
+            r = self.xfer(bytes([0xD4, addr & 0xFF, addr >> 8, bank]), 2)
+        if len(r) != 2 or r[0] != 0:
+            code = r[0] if r else None
+            raise IOError(f"peek ${addr:04X}: reply {r.hex(' ') or 'none'} "
+                          f"({STATUS.get(code, 'no reply - check wiring, polarity, baud') if code is not None else 'no reply - check wiring, polarity, baud'})")
+        return r[1]
+
+
+def check_addr(a, force):
+    for lo, hi in UNSAFE:
+        if lo <= a <= hi and not force:
+            sys.exit(f"${a:04X} is in ${lo:04X}-${hi:04X} (registers / ASIC): reading may disturb the drive; --force to override")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("dev")
+    ap.add_argument("cmd", choices=["unlock", "lock", "peek", "dump", "verify"])
+    ap.add_argument("args", nargs="*")
+    ap.add_argument("--baud", type=int, default=19200)
+    ap.add_argument("--bank", type=int, choices=[0, 1])
+    ap.add_argument("--timeout", type=float, default=0.5)
+    ap.add_argument("--force", action="store_true")
+    ap.add_argument("-v", "--verbose", action="store_true", help="show every byte sent/received")
+    a = ap.parse_args()
+    p = Port(a.dev, a.baud, a.timeout, a.verbose)
+
+    if a.cmd == "unlock":
+        r = p.unlock()
+        if r == b"\x00":
+            print("unlocked (reply 00)")
+        else:
+            print(f"reply {r.hex(' ') or '(nothing)'}: {STATUS.get(r[0], '?') if r else 'no reply - check wiring, polarity (lines may be inverted), baud'}")
+            print("note: if the port was already unlocked, $8E is taken as the unlock command again and the reply is still 00")
+        return
+    if a.cmd == "lock":
+        print("reply", p.xfer(b"\x8F", 1).hex() or "(nothing)")
+        return
+    if a.cmd == "peek":
+        addr = int(a.args[0], 16)
+        n = int(a.args[1]) if len(a.args) > 1 else 1
+        out = []
+        for i in range(n):
+            check_addr(addr + i, a.force)
+            out.append(p.peek(addr + i, a.bank))
+        print(f"${addr:04X}: " + " ".join(f"{b:02X}" for b in out))
+        return
+    if a.cmd == "dump":
+        addr, n, path = int(a.args[0], 16), int(a.args[1], 16), a.args[2]
+        buf = bytearray()
+        t0 = time.time()
+        for i in range(n):
+            check_addr(addr + i, a.force)
+            buf.append(p.peek(addr + i, a.bank))
+            if i % 256 == 255:
+                print(f"\r{i + 1}/{n} bytes, {(i + 1) / (time.time() - t0):.0f} B/s", end="", file=sys.stderr)
+        open(path, "wb").write(buf)
+        print(f"\nwrote {len(buf)} bytes to {path}")
+        return
+    if a.cmd == "verify":
+        img = open(a.args[0] if a.args else IMAGE, "rb").read()
+        # a few fixed flash locations in each bank: reset vector, dispatcher tables, unlock key
+        spots = [(0, 0xFFFE, 2), (1, 0xFFFE, 2), (1, 0x1F05, 24), (1, 0x5D7F, 8), (0, 0x410C, 8)]
+        bad = 0
+        for bank, addr, n in spots:
+            got = bytes(p.peek(addr + i, bank) for i in range(n))
+            want = img[bank * 0x10000 + addr: bank * 0x10000 + addr + n]
+            ok = got == want
+            bad += not ok
+            print(f"bank {bank} ${addr:04X}: {got.hex(' ')}  {'OK' if ok else 'DIFFERS from image ' + want.hex(' ')}")
+        print("all match the firmware image" if not bad else f"{bad} mismatches")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except IOError as e:
+        sys.exit(f"error: {e}")

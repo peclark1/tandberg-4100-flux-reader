@@ -66,9 +66,9 @@ Re-run the script after every power cycle.
 Both, and the real goal — **several non-stop passes over each track, no retries, every pass captured** —
 need control below the SCSI command set. Routes, safest first:
 
-1. **Service port (BRDIN*/BRDOUT*, pins 3/1):** the tester interface may already have read-test or motion
-   commands. Work out the 7-command protocol from the firmware (no risk), then talk to it with a 5 V USB-TTL
-   adapter.
+1. **Service port (BRDIN*/BRDOUT*, pins 3/1):** decoded — a peek/poke/call debug monitor with ~70
+   implemented commands ([SERVICE_PORT.md](SERVICE_PORT.md)). Next: first contact with a 5 V USB-TTL adapter,
+   then identify the drive-function command groups (0–5).
 2. **RAM-loaded helper (68HC11 bootstrap):** load a small program into RAM over the service serial line that
    runs the tape end to end on a chosen track with the read channel on and no error handling. Flash untouched.
    Needs the drive-control ASIC register map from disassembly.

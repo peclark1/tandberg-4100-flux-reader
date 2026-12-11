@@ -1,0 +1,163 @@
+# Service port (BRDIN* / BRDOUT*) — decoded protocol
+
+The rear-header serial port (pin 3 = IN / BRDIN*, pin 1 = OUT / BRDOUT*, GND = pin 12) is the 68HC11 SCI. It
+was used by Tandberg's TDT 4120 "BIRD" tester. Decoded from firmware rev 07:08 (bank 1 $1D71 dispatcher,
+$1E47 receive handler, $1E0C argument collector). **It is a debug monitor: peek, poke and call** — which makes
+the "RAM-loaded helper" plan (DESIGN.md Mode B2) possible without the BOOT pin and without touching flash.
+
+Status: **decoded from firmware only — not yet tried on the drive.** Client: `tools/svcport.py` (read-only).
+
+## Link
+
+- 68HC11 SCI, 8N1. SCCR2 = $2C (TE, RE, RIE) in normal operation, so the port is live while the drive runs.
+- BAUD = $12 → E/192. With E = crystal/4: 19,200 baud for 14.7456 MHz, 18,750 for 14.4 MHz. Confirm by
+  measuring a reply's bit width with the logic analyzer (52.1 µs = 19,200; 53.3 µs = 18,750).
+- The `*` names and the DM7406 open-collector inverters on the board suggest the lines may be **inverted and/or
+  open-collector**: measure before connecting (see "First contact").
+
+## Framing
+
+- After reset `$3422 = $20`: the port is **locked**. The first byte must be `$8E`, which is dispatched as
+  command `$8E` (unlock) and needs 8 key bytes. Any other byte gets `$94` (sync expected).
+- Unlock: `8E 55 00 AA FF 5F A0 93 6C` → `00`. The port then stays open until `$8F` or reset. A wrong key
+  replies `$87` and the port waits for `$8E` again. The same key guards the `$8C` loader.
+- Command byte = **group (bits 7–5) × 32 + index (bits 4–0)**; group tables at bank 1 $1F05, entry counts at $1F15.
+  Each entry: handler address, number of argument bytes, flags.
+- Argument bytes follow the command byte; they are stored reversed, so **16-bit values are sent low byte first**.
+- Replies: a status byte (`00` OK). Data replies are `00` then the data byte(s).
+
+| Status | Meaning |
+| --- | --- |
+| 00 | OK |
+| 81 | unknown / unimplemented command (table entry $5648) |
+| 85 | previous deferred command still running |
+| 87 | bad argument |
+| 82, 92 | not allowed in the drive's current state (flags 10h / 08h) |
+| 8A | refused / failed |
+| 94 | locked: `$8E` expected |
+| 80, 84, 86, 8F | serial overrun / framing / noise |
+
+Flags: 40h = run immediately inside the SCI interrupt; otherwise the command is deferred to the main loop and only
+one may be pending. 08h = refused when $200C bit 0 is set; 10h = refused when the drive is busy ($62).
+
+## Command table (implemented entries)
+
+Unimplemented ($5648 → `81`): $00, $01, $02, $05, $07, $21, $22, $23, $29, $64, $67, $68, $69, $6A, $84, $85, $86, $8A, $C2, $C3, $C9, $CC, $E0, $E2, $E3, $E4, $E5, $EF, $F8.
+
+| Cmd | Handler | Arg bytes | Flags | Runs | Identified as |
+| --- | --- | --- | --- | --- | --- |
+| $03 | $58AC | 1 | 08 | deferred (main loop) |  |
+| $04 | $58F5 | 0 | 08 | deferred (main loop) |  |
+| $06 | $58E0 | 3 | 08 | deferred (main loop) |  |
+| $08 | $591A | 0 | 08 | deferred (main loop) |  |
+| $09 | $585E | 4 | 08 | deferred (main loop) |  |
+| $0A | $5837 | 0 | 08 | deferred (main loop) |  |
+| $0B | $58C8 | 1 | 08 | deferred (main loop) |  |
+| $0C | $5852 | 1 | 08 | deferred (main loop) |  |
+| $0D | $5885 | 0 | 48 | immediate (in ISR) |  |
+| $20 | $5A0B | 0 | 08 | deferred (main loop) |  |
+| $24 | $59FF | 0 | 48 | immediate (in ISR) |  |
+| $25 | $59ED | 0 | 48 | immediate (in ISR) |  |
+| $26 | $5995 | 0 | 08 | deferred (main loop) |  |
+| $27 | $5A90 | 1 | 4E | immediate (in ISR) |  |
+| $28 | $5978 | 0 | 40 | immediate (in ISR) |  |
+| $2A | $5A26 | 1 | 5E | immediate (in ISR) |  |
+| $40 | $1F97 | 0 | 18 | deferred (main loop) | wrapper → $578C/$560E (carry clear variant) |
+| $41 | $1F39 | 0 | 18 | deferred (main loop) | wrapper → $578C/$560E |
+| $42 | $1FA6 | 0 | 18 | deferred (main loop) |  |
+| $43 | $1FAD | 0 | 18 | deferred (main loop) |  |
+| $44 | $1F9F | 0 | 18 | deferred (main loop) |  |
+| $45 | $1F6C | 0 | 08 | deferred (main loop) |  |
+| $46 | $1F41 | 0 | 08 | deferred (main loop) |  |
+| $60 | $5B91 | 2 | 18 | deferred (main loop) |  |
+| $61 | $5B60 | 2 | 18 | deferred (main loop) |  |
+| $62 | $5B43 | 0 | 18 | deferred (main loop) |  |
+| $63 | $5B35 | 0 | 18 | deferred (main loop) |  |
+| $65 | $5B03 | 0 | 18 | deferred (main loop) |  |
+| $66 | $5B1B | 1 | 18 | deferred (main loop) |  |
+| $80 | $5C2B | 0 | 48 | immediate (in ISR) |  |
+| $81 | $5C55 | 0 | 48 | immediate (in ISR) |  |
+| $82 | $5CB5 | 0 | 48 | immediate (in ISR) |  |
+| $83 | $5C94 | 0 | 48 | immediate (in ISR) |  |
+| $87 | $5C7D | 0 | 48 | immediate (in ISR) |  |
+| $88 | $5C66 | 0 | 48 | immediate (in ISR) |  |
+| $89 | $5D4E | 1 | 18 | deferred (main loop) |  |
+| $8B | $5CD6 | 4 | 48 | immediate (in ISR) |  |
+| $8C | $5BF7 | 0 | 4C | immediate (in ISR) | **DANGER** — switches to BAUD $01 and enters a keyed polled loader at $1841/$192B (probably firmware download). Never send. |
+| $8D | $5D0C | 0 | 18 | deferred (main loop) |  |
+| $8E | $5D87 | 8 | 40 | immediate (in ISR) | **unlock**: 8-byte key `55 00 AA FF 5F A0 93 6C` (also the sync byte after reset) |
+| $8F | $5D42 | 0 | 40 | immediate (in ISR) | **lock** (sync required again) |
+| $90 | $5C24 | 0 | 48 | immediate (in ISR) |  |
+| $91 | $5C1D | 0 | 48 | immediate (in ISR) |  |
+| $A0 | $6117 | 2 | 08 | deferred (main loop) |  |
+| $A1 | $6195 | 1 | 08 | deferred (main loop) |  |
+| $A2 | $6254 | 0 | 08 | deferred (main loop) |  |
+| $A3 | $6131 | 3 | 08 | deferred (main loop) |  |
+| $A4 | $61AA | 0 | 08 | deferred (main loop) |  |
+| $A5 | $620B | 0 | 08 | deferred (main loop) |  |
+| $A6 | $614E | 1 | 08 | deferred (main loop) |  |
+| $A7 | $61CC | 0 | 08 | deferred (main loop) |  |
+| $A8 | $622D | 0 | 08 | deferred (main loop) |  |
+| $A9 | $5ED8 | 0 | 18 | deferred (main loop) |  |
+| $AA | $6025 | 1 | 48 | immediate (in ISR) |  |
+| $AB | $5E0B | 1 | 48 | immediate (in ISR) |  |
+| $AC | $61E4 | 0 | 08 | deferred (main loop) |  |
+| $C0 | $652C | 3 | 40 | immediate (in ISR) | **poke**: lo, hi, data → writes one byte (no bank select) |
+| $C1 | $6416 | 2 | 40 | immediate (in ISR) | **peek** (current bank): lo, hi → `00`, byte |
+| $C4 | $6516 | 3 | 40 | immediate (in ISR) | EEPROM byte write (lo, hi, data; waits for programming) — **writes EEPROM** |
+| $C5 | $64DF | 0 | 40 | immediate (in ISR) |  |
+| $C6 | $6326 | 1 | 40 | immediate (in ISR) |  |
+| $C7 | $6304 | 0 | 48 | immediate (in ISR) |  |
+| $C8 | $6472 | 4 | 40 | immediate (in ISR) |  |
+| $CA | $630B | 2 | 00 | deferred (main loop) | **call**: lo, hi → JSR address in current bank, then `00` |
+| $CB | $64A4 | 0 | 40 | immediate (in ISR) |  |
+| $CD | $6501 | 4 | 40 | immediate (in ISR) |  |
+| $CE | $633E | 3 | 40 | immediate (in ISR) |  |
+| $CF | $6353 | 6 | 40 | immediate (in ISR) |  |
+| $D0 | $62BF | 10 | 00 | deferred (main loop) | call with registers (10 bytes: target, X, Y, A, B, CCR …), returns registers |
+| $D1 | $64EF | 0 | 40 | immediate (in ISR) |  |
+| $D2 | $64C7 | 1 | 40 | immediate (in ISR) |  |
+| $D3 | $653C | 2 | 40 | immediate (in ISR) | writes $0400/$0401 (lo, hi) with interrupts off — unknown device |
+| $D4 | $63F8 | 3 | 40 | immediate (in ISR) | **peek** with bank: lo, hi, bank(0/1) → `00`, byte |
+| $D5 | $642F | 6 | 40 | immediate (in ISR) |  |
+| $D6 | $4886 | 3 | 00 | deferred (main loop) | **call with bank**: lo, hi, bank → switches PD5, JSR, restores |
+| $D7 | $48CB | 11 | 00 | deferred (main loop) | call with bank + registers (11 bytes) |
+| $D8 | $638E | 4 | 00 | deferred (main loop) | EEPROM range operation ($0E00 + offset, length ≤ 512) |
+| $E1 | $65F8 | 0 | 48 | immediate (in ISR) |  |
+| $E6 | $66C2 | 0 | 40 | immediate (in ISR) |  |
+| $E7 | $6638 | 0 | 40 | immediate (in ISR) |  |
+| $E8 | $6655 | 0 | 40 | immediate (in ISR) |  |
+| $E9 | $66AA | 0 | 40 | immediate (in ISR) |  |
+| $EA | $66E1 | 0 | 40 | immediate (in ISR) |  |
+| $EB | $6749 | 1 | 48 | immediate (in ISR) |  |
+| $EC | $6768 | 1 | 40 | immediate (in ISR) |  |
+| $ED | $6737 | 1 | 40 | immediate (in ISR) |  |
+| $EE | $65B7 | 1 | 40 | immediate (in ISR) |  |
+| $F0 | $65DB | 1 | 40 | immediate (in ISR) |  |
+| $F1 | $6667 | 1 | 40 | immediate (in ISR) |  |
+| $F2 | $66F5 | 0 | 40 | immediate (in ISR) |  |
+| $F3 | $6604 | 0 | 48 | immediate (in ISR) |  |
+| $F4 | $6629 | 0 | 40 | immediate (in ISR) |  |
+| $F5 | $6701 | 2 | 40 | immediate (in ISR) |  |
+| $F6 | $6683 | 0 | 48 | immediate (in ISR) |  |
+| $F7 | $65C9 | 0 | 48 | immediate (in ISR) |  |
+
+Groups 0–5 (most deferred) look like drive functions — motion, head, test sequences — and are the next thing to
+work out; groups 6–7 (immediate) are the monitor.
+
+## First contact (read-only)
+
+1. Drive powered, **no cartridge**, host idle. Nothing on pins 2 or 6.
+2. With a meter (or the analyzer), check the idle level of pin 1 (OUT) and pin 3 (IN) against pin 12:
+   - pin 1 ≈ 5 V idle → normal TTL polarity. Pin 1 ≈ 0 V → add a 4.7 kΩ pull-up to 5 V; if it is still low at
+     idle, the line is inverted (use an inverter such as a 74HC04, or an FTDI adapter set to invert RX/TX).
+   - pin 3: note the idle level; the adapter's TX must idle at the same level the drive expects (high for a
+     normal line, low for an inverted one).
+3. Wire: adapter GND → pin 12, adapter RX ← pin 1, adapter TX → **1 kΩ series resistor** → pin 3.
+   Optional: analyzer D0 on pin 1 and D1 on pin 3 to see both directions.
+4. `python3 tools/svcport.py /dev/ttyUSB0 unlock -v` → expect `00`. If nothing: try `--baud 18750`, then
+   check polarity.
+5. `python3 tools/svcport.py /dev/ttyUSB0 verify` → flash bytes read through the port must match the image.
+
+Writes (`$C0`), EEPROM writes (`$C4`) and calls (`$CA`/`$D6`/`$D0`/`$D7`) are deliberately not in the client yet.
+`$8C` must never be sent.

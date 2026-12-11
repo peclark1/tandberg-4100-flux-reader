@@ -137,7 +137,7 @@ Limits: stops at EOD, follows the firmware's track choice, may abandon a badly d
 | Route | How | Risk |
 | --- | --- | --- |
 | B1 Observe | Snapshot READ BUFFER IDs 1–5 during reads to find track/step/head-state variables | None |
-| B2 RAM-loaded helper | BOOT + BRDIN*/BRDOUT* → 68HC11F1 bootstrap; small RAM routine drives stepper/capstan via the ASIC registers | Low; needs register map from disassembly |
+| B2 RAM-loaded helper | Service port monitor ([SERVICE_PORT.md](SERVICE_PORT.md)): unlock, poke a routine into RAM, call it — no BOOT pin, flash untouched. Routine runs the tape end to end on a chosen track with the read channel on and no error handling; repeat for several passes | Low; needs the motion/head/read-gate routines or ASIC register map from disassembly |
 | B3 Patched firmware | Vendor SCSI command (step to N, run direction D at speed S, read gate on, AGC fixed) via WRITE BUFFER mode 101b | Can brick; needs firmware CRC, EEPROM dump, reflash path for soldered PLCC32 |
 
 `qicflux` accepts `capture.bin:rev` for reverse-direction reads and merges any number of passes.
