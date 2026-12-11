@@ -207,3 +207,19 @@ were clones, serial `A50285BI`, that ignore EEPROM writes.)
 
 Writes (`$C0`), EEPROM writes (`$C4`) and calls (`$CA`/`$D6`/`$D0`/`$D7`) are deliberately not in the client yet.
 `$8C` must never be sent.
+
+## RAM variables (from snapshots through the port)
+
+Internal RAM after SCSI steps (data/ram/2026-12-11_scsi_steps):
+
+| Address | No tape | BOT | after `fsr 100` | after read | after rewind | Reading |
+| --- | --- | --- | --- | --- | --- | --- |
+| $0067, $00D3 | 00 | 22 | 20 | 20 | 22 | bit 1 = **at BOT** |
+| $0065 | 00 | 00 | 0A | 0A | 00 | positioned away from BOT (state code) |
+| $0074 | FF | FF | 08 | 09 | 09 | counts commands that moved/read |
+| $0064, $0068, $007E, $0072, $007C | 00 | 00 | set | set | set | set once the tape has moved |
+| $00EA–$00EE, $00F0–$00F5 | FF/00 | FF/00 | set | same | same | captured once after the first motion |
+| $00C8–$00CB, $00D0–$00D1, $00DF–$00E6 | — | — | — | — | — | rising counters (timers / time stamps) |
+
+The block position and track number are not in internal RAM; next: external RAM ($2000–$3FFF) across a move
+to a later track.

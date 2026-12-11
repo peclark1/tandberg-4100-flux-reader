@@ -75,3 +75,11 @@ but not included.
 
 Compared with the READ BUFFER IDs 3 and 5 of dump 2 (drive in use the day before): 59 internal and 2,570
 external bytes differ — the live variables.
+
+`2026-12-11_scsi_steps/` — internal RAM ($0060–$03FF) after: `s1_bot` (tape loaded, at BOT), `s2_fsr100`
+(`mt fsr 100`), `s3_read1` (`dd` one block, from the read-ahead buffer), `s4_rewind`. 39 bytes vary; see
+docs/SERVICE_PORT.md "RAM variables".
+
+Note: `mt status` reports this test cartridge as density 0x0F (**QIC-120**, 15 tracks). QIC-120 and QIC-150 share
+the block format, cell timing and CRC, which is why `--format qic150` decoded it; use `--format qic120` for the
+correct track count.
