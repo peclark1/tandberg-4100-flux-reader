@@ -37,7 +37,9 @@ Status: **working on the drive (2026-12-11)** — unlock answered `00` at 19,200
 | 82, 92 | not allowed in the drive's current state (flags 10h / 08h) |
 | 8A | refused / failed |
 | 94 | locked: `$8E` expected |
-| 80, 84, 86, 8F | serial overrun / framing / noise |
+| 80, 84, 86, 8F | serial overrun / framing / noise. After one of these the firmware **ignores input until a
+BREAK** (framing error with data 0, bank 1 $1E4D), answers `84`, and is ready again; `svcport.py` does this
+automatically. Seen once right after `mt fsr 100` (overrun, `86`) while the drive was busy |
 
 Flags: 40h = run immediately inside the SCI interrupt; otherwise the command is deferred to the main loop and only
 one may be pending. 08h = refused when $200C bit 0 is set; 10h = refused when the drive is busy ($62).

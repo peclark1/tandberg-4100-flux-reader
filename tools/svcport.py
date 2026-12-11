@@ -50,6 +50,7 @@ class Port:
         except (OSError, ValueError):
             pass
         self.log = log
+        self.recovered = 0
         time.sleep(0.1)
         self.s.reset_input_buffer()
 
@@ -72,14 +73,38 @@ class Port:
             return r[1:]
         return self.xfer(bytes([cmd]), nreply)
 
+    SERIAL_ERR = (0x80, 0x84, 0x86, 0x8F)
+
+    def recover(self):
+        """After a serial error (overrun/framing/noise) the firmware ignores input until it sees a framing
+        error with data 0 - a BREAK (bank 1 $1E4D) - then answers 84 and is ready again."""
+        time.sleep(0.05)
+        self.s.reset_input_buffer()
+        self.s.send_break(0.01)
+        time.sleep(0.05)
+        r = self.s.read(4)
+        self.s.reset_input_buffer()
+        if self.log:
+            print(f"  ! break sent, drive answered {r.hex(' ') or '(nothing)'}", file=sys.stderr)
+        return r
+
     def unlock(self):
         return self.command(0x8E, KEY, 1)
 
-    def peek(self, addr, bank=None):
-        if bank is None:
-            r = self.command(0xC1, bytes([addr & 0xFF, addr >> 8]), 2)
-        else:
-            r = self.command(0xD4, bytes([addr & 0xFF, addr >> 8, bank]), 2)
+    def peek(self, addr, bank=None, retries=5):
+        for attempt in range(retries + 1):
+            if bank is None:
+                r = self.command(0xC1, bytes([addr & 0xFF, addr >> 8]), 2)
+            else:
+                r = self.command(0xD4, bytes([addr & 0xFF, addr >> 8, bank]), 2)
+            if len(r) == 2 and r[0] == 0:
+                return r[1]
+            if attempt < retries and (not r or r[0] in self.SERIAL_ERR or r[0] == 0x94 or len(r) != 2):
+                self.recovered += 1
+                self.recover()
+                time.sleep(0.1 * (attempt + 1))
+                continue
+            break
         if len(r) != 2 or r[0] != 0:
             code = r[0] if r else None
             raise IOError(f"peek ${addr:04X}: reply {r.hex(' ') or 'none'} "
@@ -136,7 +161,7 @@ def main():
             if i % 256 == 255:
                 print(f"\r{i + 1}/{n} bytes, {(i + 1) / (time.time() - t0):.0f} B/s", end="", file=sys.stderr)
         open(path, "wb").write(buf)
-        print(f"\nwrote {len(buf)} bytes to {path}")
+        print(f"\nwrote {len(buf)} bytes to {path}" + (f" ({p.recovered} serial errors recovered)" if p.recovered else ""))
         return
     if a.cmd == "verify":
         img = open(a.args[0] if a.args else IMAGE, "rb").read()
