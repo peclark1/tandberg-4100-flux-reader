@@ -225,3 +225,22 @@ Internal RAM after SCSI steps (data/ram/2026-12-11_scsi_steps):
 
 The block position and track number are not in internal RAM; next: external RAM ($2000–$3FFF) across a move
 to a later track.
+
+External RAM ($2000–$3FFF) at BOT, block 100, block 1100, after rewind
+(data/ram/2026-12-11_scsi_steps_external, 1,152 bytes vary):
+
+| Address | BOT | blk 100 | blk 1100 | rewind | Reading |
+| --- | --- | --- | --- | --- | --- |
+| $20E3 (16-bit) | 0000 | 0064 | 044C | 0000 | **host logical block position** (100, 1100; reset by rewind) |
+| $20B3, $2B6B | (prev) | 0064 | 044C | 044C | last positioned block (not cleared by rewind) |
+| $2B49 | — | 00C9 | 04B1 | 04B1 | position + 101: read-ahead limit? |
+| $3563 (32-bit), $3578 | FFFFFF88 | 000003F2 | 00000E6D | FFFFFF88 | **signed physical tape position** (−120 at BOT, 1010, 3693; ≈2.7 counts per block) |
+| $3002–$3346, 4-byte slots | — | blocks 100–309 | blocks 1100–1309 | — | **read-ahead buffer directory**: ~210 block numbers held in the buffer |
+| $206A, $2112, $2769 | 3000 | 3188 | 30C0 | 3000 | buffer directory pointers |
+| $37BB–$389F | — | — | — | — | rolling log: 7-byte records, 16-bit time + code ($21, $23, $2F/$30/$32 …) — motion/event trace |
+| $2B24 | 01 | 01 | 02 | 03 | counts positioning operations |
+
+Takeaways: after a space the drive reads ahead about 210 blocks into its buffer (that is why a following
+`dd` returned instantly); a physical tape-position counter exists at $3563; the motion log at $37BB will show
+what each SCSI command does on tape. The track number is not identified yet — all data on this tape is on
+track 0.
