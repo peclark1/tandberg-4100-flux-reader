@@ -145,6 +145,13 @@ Unimplemented ($5648 → `81`): $00, $01, $02, $05, $07, $21, $22, $23, $29, $64
 Groups 0–5 (most deferred) look like drive functions — motion, head, test sequences — and are the next thing to
 work out; groups 6–7 (immediate) are the monitor.
 
+## Measurements
+
+- 2026-12-11, drive powered, nothing connected: **pin 1 (OUT) = 0 V, pin 3 (IN) = 0 V** at idle. A normal
+  TTL serial line idles high, so both lines are most likely **inverted** (RS-232 polarity at TTL levels), and
+  pin 1 is probably the open-collector output of a DM7406 inverter (needs a pull-up). To be confirmed with a
+  pull-up and the analyzer.
+
 ## First contact (read-only)
 
 1. Drive powered, **no cartridge**, host idle. Nothing on pins 2 or 6.
