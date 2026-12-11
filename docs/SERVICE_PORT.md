@@ -24,7 +24,9 @@ Status: **working on the drive (2026-12-11)** — unlock answered `00` at 19,200
 - Command byte = **group (bits 7–5) × 32 + index (bits 4–0)**; group tables at bank 1 $1F05, entry counts at $1F15.
   Each entry: handler address, number of argument bytes, flags.
 - Argument bytes follow the command byte; they are stored reversed, so **16-bit values are sent low byte first**.
-- Replies: a status byte (`00` OK). Data replies are `00` then the data byte(s).
+- **A command with arguments is acknowledged with `00` right after the command byte** ($1DFB); send the
+  arguments after that. Then the command replies: a status byte (`00` OK), data replies are `00` then the
+  data byte(s). So a peek is `C1` → `00`, `lo hi` → `00 data`; unlock is `8E` → `00`, key → `00`.
 
 | Status | Meaning |
 | --- | --- |

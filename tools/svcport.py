@@ -6,6 +6,8 @@ Protocol (decoded from firmware rev 07:08, bank 1 $1D71/$1E47, see docs/SERVICE_
   * After reset the port is LOCKED: the first byte must be $8E, which is itself command $8E "unlock"
     taking 8 argument bytes (the key). Correct key -> reply $00 and the port stays open until $8F or reset.
   * Command byte = group<<5 | index; argument bytes follow; multi-byte values are sent LOW byte first.
+  * A command that takes arguments is acknowledged with $00 immediately after the command byte; then the
+    arguments are sent and the command replies.
   * Replies: one status byte ($00 = OK; $81 unknown command, $87 bad argument, $85 busy, $82/$92 not
     allowed now, $94 sync expected, $80/$84/$86/$8F serial errors). Data commands send $00 then the data.
 
@@ -52,15 +54,24 @@ class Port:
             print(f"  > {out.hex(' ')}   < {r.hex(' ') or '(nothing)'}", file=sys.stderr)
         return r
 
+    def command(self, cmd: int, args: bytes, nreply: int) -> bytes:
+        """A command with arguments is acknowledged with 00 right after the command byte (firmware
+        bank 1 $1DFB); the arguments follow, then the command's own reply."""
+        if args:
+            ack = self.xfer(bytes([cmd]), 1)
+            if ack != b"\x00":
+                return ack + self.s.read(16)
+            return self.xfer(args, nreply)
+        return self.xfer(bytes([cmd]), nreply)
+
     def unlock(self):
-        r = self.xfer(bytes([0x8E]) + KEY, 1)
-        return r
+        return self.command(0x8E, KEY, 1)
 
     def peek(self, addr, bank=None):
         if bank is None:
-            r = self.xfer(bytes([0xC1, addr & 0xFF, addr >> 8]), 2)
+            r = self.command(0xC1, bytes([addr & 0xFF, addr >> 8]), 2)
         else:
-            r = self.xfer(bytes([0xD4, addr & 0xFF, addr >> 8, bank]), 2)
+            r = self.command(0xD4, bytes([addr & 0xFF, addr >> 8, bank]), 2)
         if len(r) != 2 or r[0] != 0:
             code = r[0] if r else None
             raise IOError(f"peek ${addr:04X}: reply {r.hex(' ') or 'none'} "
