@@ -58,6 +58,8 @@ for attempt in 1 2 3; do
     ) &
     HELPER=$!
     sigrok-cli -d fx2lafw --config samplerate="$RATE" --channels D0,D1,D2,D3,D4 --continuous -O binary -o "$OUT"
+    SRC=$?
+    echo "== analyzer ended (sigrok exit $SRC) after $(( $(stat -c %s "$OUT" 2>/dev/null || echo 0) / ${RATE%m} / 1000000 )) s of samples"
     # if the analyzer stopped on its own while the tape was moving, the helper's trap still sends stop
     stop_sigrok; kill "$HELPER" 2>/dev/null; wait "$HELPER" 2>/dev/null
     st=$(cat "$STATE" 2>/dev/null)
@@ -73,6 +75,6 @@ sudo mt -f "$TAPE" rewind
 case "$st" in
     done) echo "== result: OK - tape moved $SECS s forward under service control and was captured";;
     nocapture) echo "== result: the analyzer would not keep running (3 tries) - the tape was NOT moved";;
-    *) echo "== result: ${st:-interrupted} - check the messages above";;
+    *) echo "== result: ${st:-interrupted} - the analyzer stopped while the tape was moving, so the tape was stopped early";;
 esac
 ls -l "$OUT"

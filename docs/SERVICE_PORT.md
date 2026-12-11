@@ -274,3 +274,11 @@ Service commands in group 2 are motion commands:
 
 None of these enables write current. Whether the read channel (RPLSTST) is active while the tape is moved this
 way is the next thing to test on the drive.
+
+### First service-controlled motion (2026-12-11)
+
+`scripts/service_motion_capture.sh`, write-protected scratch cartridge at BOT: `$40` (forward) replied `00`
+and the tape moved. **RPLSTST (pin 5) carried flux immediately, with no SCSI read active**; bit cell 824 ns
+(nominal 833), pin 10 and pin 8 active as during reads. The analyzer stopped 0.5 s after the tape started, so
+the script stopped the tape; the 0.5 s captured is the lead-in before block 1 (mixed intervals, then a clean
+1-cell preamble) — no block yet. Next: a longer capture.
