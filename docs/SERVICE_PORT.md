@@ -313,3 +313,17 @@ RAM write through the port, limited to that one byte.
 the read channel is set for another format. A SCSI read sets both speed and channel for the cartridge, so
 `service_motion_capture.sh` now reads one block over SCSI and rewinds before each service pass, and refuses to
 move the tape if `$2880` ≠ `$205E`.
+
+### Damaged spot at blocks 230–231 (brake-band damage)
+
+Both service passes lost the same ~10 bytes in block 230 (around byte 330) and block 231 (around byte 190),
+about a third of an inch apart, ~8.5 ft past block 1 on track 0 (roughly 18–19 ft from BOT by the position
+counter). The blocks had read cleanly over SCSI the night before. A SCSI read with default retries
+(24) afterwards read blocks 1–220, then retried the record containing 230–231 for ~70 s and failed
+(position lost). Decoding the drive's retry passes together with both service passes recovered block 230
+(tracking-PLL retry on one retry pass); block 231 had no CRC-consistent candidate in 6 readings.
+
+Cause (owner): damage from removing degraded, sticky brake bands that had adhered to the tape surface
+during decades of storage. Most cartridges in the collection have such a spot where the band rested, near
+the start of the tape and across the full tape width, so every track crosses it. The spot is getting worse
+with passes; keep passes over it to a minimum (RETRIES=1, clean the head) and capture every pass.
