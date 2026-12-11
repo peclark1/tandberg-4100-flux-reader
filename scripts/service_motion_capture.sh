@@ -7,6 +7,8 @@
 #   env:   PORT=/dev/ttyUSB1  PY=~/venvs/tdc/bin/python  TAPE=/dev/nst0  RATE=16m
 #
 # No new process starts while the analyzer streams (the FX2 analyzer overflows and quits if the PC stalls).
+# Before moving the tape it reads one block over SCSI and rewinds: that sets the motor speed index ($2880) and
+# the read channel for the cartridge's format (after a drive power-up they are on other settings).
 # Safety: write-protected scratch cartridge, host idle. The tape only moves after the capture is growing; the
 # runner always sends stop on exit, and the script sends one more at the end.
 set -u
@@ -29,8 +31,14 @@ lt=/sys/bus/usb-serial/devices/$(basename "$PORT")/latency_timer
 
 echo "== unlock service port"
 $SVC unlock | grep -q "reply 00" || { echo "service port did not unlock - check adapter/port"; exit 1; }
+echo "== prime: read one block over SCSI so the drive sets its read speed and read channel for this cartridge"
+sudo mt -f "$TAPE" rewind || { echo "rewind failed"; exit 1; }
+sudo dd if="$TAPE" of=/dev/null bs=512 count=1 2>/dev/null || echo "   (prime read reported an error - continuing)"
 echo "== rewind"
 sudo mt -f "$TAPE" rewind || { echo "rewind failed"; exit 1; }
+$SVC speed | sed 's/^/   /'
+$SVC speed | grep -q "= \([0-9]\), next start will use (\$2880) = \1$" || \
+    { echo "== motor speed index does not match the cartridge - not moving the tape"; exit 1; }
 
 stop_sigrok() { pkill -INT -f "sigrok-cli .*-o $OUT" 2>/dev/null; }
 RESULT=nocapture

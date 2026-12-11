@@ -307,3 +307,9 @@ After a PC reboot (and likely a drive power cycle) the same `$40` forward ran th
 index in `$2880`; the good pass had `$2880` = `$205E` = 5 (this cartridge's read speed) left over from SCSI reads.
 `svcport.py speed` shows both; `speed fix --yes` copies `$205E` into `$2880` with the `$C0` poke — the first
 RAM write through the port, limited to that one byte.
+
+**Read channel too.** With `$2880` fixed to 5 the tape ran at the right speed, but RCLK locked at ~4 MHz
+(a clean square wave, vs ~1.2 MHz in the good pass) and RPLSTST pulses had the wrong widths: after a power-up
+the read channel is set for another format. A SCSI read sets both speed and channel for the cartridge, so
+`service_motion_capture.sh` now reads one block over SCSI and rewinds before each service pass, and refuses to
+move the tape if `$2880` ≠ `$205E`.
