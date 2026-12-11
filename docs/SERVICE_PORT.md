@@ -149,8 +149,11 @@ work out; groups 6–7 (immediate) are the monitor.
 
 - 2026-12-11, drive powered, nothing connected: **pin 1 (OUT) = 0 V, pin 3 (IN) = 0 V** at idle. A normal
   TTL serial line idles high, so both lines are most likely **inverted** (RS-232 polarity at TTL levels), and
-  pin 1 is probably the open-collector output of a DM7406 inverter (needs a pull-up). To be confirmed with a
-  pull-up and the analyzer.
+  pin 1 is probably the open-collector output of a DM7406 inverter (needs a pull-up).
+- Same day, 4.7 kΩ pull-up from pin 1 to +5 V: **pin 1 = 0.114 V** at idle (≈1 mA sunk, a saturated transistor).
+  → **pin 1 is an inverted, open-collector output**: idle (mark) = low, data bits pull up through the resistor.
+  Keep the pull-up permanently and invert the line before the adapter's RX. Pin 3 idling at 0 V suggests the
+  input is inverted too (adapter TX must idle low); the first unlock attempt with the analyzer will confirm it.
 
 ## First contact (read-only)
 
