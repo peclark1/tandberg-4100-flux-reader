@@ -1,6 +1,17 @@
 # First real flux capture — 2026-12-10
 
-**Result: the qicflux decoder recovers CRC-good QIC blocks from the TDC 4100's RPLSTST test output.**
+**Result: the qicflux decoder recovers CRC-good QIC blocks from the TDC 4100's RPLSTST test output — and a
+whole-tape capture decodes byte-identical to the original file.**
+
+All captures, the reference file and the decoded outputs are in [`data/`](../data/README.md):
+
+| Capture (this doc) | Archived as |
+| --- | --- |
+| `test.bin`, `test-out.bin` (idle) | `data/captures/2026-12-10_idle_cartridge-{in,out}.bin.xz` |
+| `read.bin` (5 s) | `data/captures/2026-12-10_read5s_track0.bin.xz` → `data/decoded/read5s_track0.*` |
+| second capture `full.bin` (60 s) | `data/captures/2026-12-10_60s_2MB_from_block1369.bin.xz` → `data/decoded/60s_from_block1369.*` |
+| third capture `full.bin` (whole tape) | `data/captures/2026-12-10_wholetape_2MB_from_BOT.bin.xz` → `data/decoded/wholetape_from_BOT.*` |
+| original file `test2m.bin` | `data/reference/test2m.bin` (sha256 8a5d8f6e…) |
 
 ## Setup
 - Drive: TDC 4100 (label TDC 4120), fw 07:08, SCSI ID 2, Linux host, `/dev/nst0`.
@@ -44,10 +55,12 @@ python3 -m qicflux run read.bin --samplerate 24e6 --channel 0 --edges rising --f
 - A CRC-bad block with only one good neighbour gets an address only if its own address field agrees —
   junk after end-of-data no longer becomes spurious "bad" records.
 
-## Next
-1. Capture a whole short file (30–60 s) and compare the decoded `fixed.bin` with the original by sha256.
-2. Try a QIC-525 tape (cell 417 ns = 10 samples at 24 MHz; RPLSTST grid would be 104 ns if it scales).
+## Next (updated after the third capture)
+1. ~~Capture a whole file and compare by sha256~~ — done, byte-identical (third capture below).
+2. Try a QIC-525 tape (cell 417 ns = 10 samples at 24 MHz; RPLSTST grid would be 104 ns if it scales) — needs
+   DC6320/DC6525 media.
 3. Add pin 10 as an aux "drive verdict" channel in reports.
+4. Real archive tapes with read retries set to 1 ([READ_RETRIES.md](READ_RETRIES.md)).
 
 ## Second capture — 2 MB known file (2026-12-10, `full.bin`, 60 s, 24 MHz)
 

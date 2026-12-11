@@ -1,53 +1,85 @@
-# qicflux — raw flux capture + decode for Tandberg TDC 4100/4200 (QIC-24/120/150/525)
+# qicflux — raw flux capture + decode for the Tandberg TDC 4100 (QIC-24/120/150/525)
 
-Decodes flux captured from the drive's read channel to SIMH `.tap` images.
-Design write-up: [docs/DESIGN.md](docs/DESIGN.md). Board photos: [docs/photos](docs/photos/).
+Capture the raw read pulses from a Tandberg TDC 4100 QIC tape drive with a cheap USB logic analyzer, and decode
+them in software to a SIMH `.tap` image — recovering blocks the drive itself gives up on. Inspired by
+[Dmitry Brant's mini-QIC universal reader](https://dmitrybrant.com/2026/11/28/mini-qic-universal-reader).
 
-Status: decoder verified on synthetic flux only; capture hardware not yet brought up on a real drive.
-The Tandberg firmware image and manuals are referenced but not included (vendor copyright).
+**Status (2026-12-10): working end to end on real hardware (QIC-150).** A whole tape captured from rear-header
+pin 5 at 24 MHz decodes to 4,098 CRC-good blocks and a `.tap` whose 4,096 records are **byte-identical** to the
+original 2 MB file. A dropout block that never read cleanly on any single pass was rebuilt from the drive's
+retry passes. QIC-525 decoding is tested on synthetic flux only (no QIC-525 cartridge yet).
 
-Requires Python 3.9+, numpy (numba strongly recommended — the tracking PLL used to retry bad blocks runs ~100× slower without it; matplotlib optional for `analyze --png`, pyserial for the Teensy capture tool, capstone for `tools/hc11dis.py`).
-
-## Layout
-| Path | What |
-|---|---|
-| `qicflux/` | decoder: `fluxio` (sigrok / QFX / CSV import), `pll` (clock recovery), `blocks` (sync, GCR, CRC), `ecc` (self-calibrating RS frame ECC), `assemble` (merge, logical rebuild), `simh` (.tap), `synth` (test generator), `cli` |
-| `tests/test_roundtrip.py` | synthetic end-to-end tests — `python3 -m tests.test_roundtrip` |
-| `tools/sigrok_capture.sh` | Tier 1 capture with an FX2LP analyser at 24 MHz |
-| `tools/qfx_capture.py` | Tier 2 capture from the Teensy firmware |
-| `tools/fwcrc.py` | verify / re-stamp the microcode CRC |
-| `tools/hc11dis.py` | bank-aware 68HC11 disassembly of the microcode image |
-| `firmware/qicflux_t41/` | Teensy 4.1 timestamp capturer (reference; untested — see docs/BRINGUP.md) |
-| `scripts/drive_dump.sh` | inquiry, mode pages, READ BUFFER IDs 1–6 (EEPROM, RAM, registers) |
-| `scripts/passive_read.sh` | Mode A: drive reads the tape normally while you capture |
-| `docs/` | design, bring-up checklist, QFX format, board photos |
-
-## Quick start (Tier 1, Mode A)
-```
-# terminal 1 – start capture (one file per pass)
-tools/sigrok_capture.sh pass1.bin 3000
-# terminal 2 – make the drive read everything (cartridge on SAFE)
-scripts/passive_read.sh /dev/nst0 pass1_driveread
-# decode (several passes merge automatically)
-python3 -m qicflux run pass1.bin pass2.bin --samplerate 24e6 --format qic525 -o tape.tap --report blocks.jsonl
-```
-Formats: `qic24 qic120 qic150 qic525`.  Options: `--edges rising` (pulse tap) / `both` (NRZ or toggled tap),
-`--record-size N` for fixed-block data, `--var-count` once confirmed with a test tape, `capture:rev` for
-reverse-direction reads, `--clocked CLK,DATA` to decode the drive's own RCLK/RDTST bitstream.
-
-Bad records are written with SIMH error class 8; check `blocks.jsonl` for which physical blocks failed.
+- Visual report (flux trace → bits → bytes, pulse timing, tape speed, decoded block): open
+  [docs/showcase/flux-capture-report.html](docs/showcase/flux-capture-report.html) after downloading it
+  (GitHub shows HTML as source).
+- Results and lessons from the real captures: [docs/FIRST_CAPTURE.md](docs/FIRST_CAPTURE.md)
+- Design write-up: [docs/DESIGN.md](docs/DESIGN.md) · bring-up: [docs/BRINGUP.md](docs/BRINGUP.md) ·
+  drive/firmware analysis: [docs/DRIVE_DUMP_ANALYSIS.md](docs/DRIVE_DUMP_ANALYSIS.md) ·
+  protecting weak tapes: [docs/READ_RETRIES.md](docs/READ_RETRIES.md)
+- Captures, firmware dumps and decoded outputs: [data/](data/README.md)
 
 ## Rear service header pinout
 
 ![TDC 4100 rear service header pinout](docs/header-pinout.svg)
 
 Odd pins are the top row on the drive, even pins the bottom row. Pin 5 (RPLSTST, raw flux) and pin 7 (RCLK) are
-confirmed with the logic analyzer; pins 4, 8 and 10 were seen but are not yet identified. Never ground TEST (pin 2)
-or pin 6 at power-up. Regenerate with `python3 tools/make_pinout_svg.py`.
+confirmed with the logic analyzer; pins 4, 8 and 10 were seen but are not yet identified. **Never ground TEST
+(pin 2) or pin 6 at power-up.** Photo: [docs/photos/rear_service_header.jpg](docs/photos/rear_service_header.jpg).
+Regenerate the diagram with `python3 tools/make_pinout_svg.py`.
 
-## Status (2026-12-10)
+## Quick start (FX2 analyzer, drive reads the tape normally)
 
-Verified on real hardware: a 60 s RPLSTST capture of a QIC-150 tape decodes to 2,730 CRC-good blocks, and the
-SIMH .tap records are byte-identical to the original file, including a dropout block (3865) that never read
-CRC-good on any single pass — recovered by the tracking-PLL retry + multi-pass vote/CRC repair.
-See [docs/FIRST_CAPTURE.md](docs/FIRST_CAPTURE.md).
+Hardware: any FX2LP "Saleae Logic" clone (8 ch, 24 MHz, `sigrok` fx2lafw driver). D0 → pin 5, GND → pin 12
+(optionally D1/D2/D3/D4 → pins 6/7/8/10). Cartridge write-protected (SAFE).
+
+```
+# optional, for weak tapes: one re-read per bad block instead of 24 (not saved; see docs/READ_RETRIES.md)
+scripts/set_read_retries.sh 1
+
+# rewind, start the capture, read the whole tape with dd, stop the capture when dd ends
+scripts/capture_tape_read.sh ~/cap/tape.bin            # writes tape.bin (flux) and tape.read (drive's read)
+#   or: RETRIES=1 scripts/capture_tape_read.sh ~/cap/tape.bin
+
+# decode (several captures of the same tape merge automatically)
+python3 -m qicflux run ~/cap/tape.bin --samplerate 24e6 --channel 0 --edges rising --format qic150 \
+        -o tape.tap --report tape.blocks.jsonl
+```
+
+Formats: `qic24 qic120 qic150 qic525`. Options: `--record-size N` for fixed-block data, `--var-count` once
+confirmed with a test tape, `capture:rev` for reverse-direction reads, `--clocked CLK,DATA` to decode the drive's
+own RCLK/RDTST bitstream, `--no-retry` / `--no-multipass` to turn off the recovery stages.
+Bad records are written with SIMH error class 8; `tape.blocks.jsonl` lists every physical block and how it was
+recovered (`flux`, `dpll-retry`, `multipass`, `ecc`).
+
+Requires Python 3.9+, numpy, and numba (strongly recommended — the tracking PLL is ~100× slower without it).
+Optional: matplotlib (`analyze --png`), pyserial (Teensy capture tool), capstone (`tools/hc11dis.py`),
+sg3-utils (drive scripts), sigrok-cli.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `qicflux/` | decoder: `fluxio` (sigrok / QFX / CSV import), `pll` (clock recovery), `dpll` (tracking PLL), `blocks` (sync, GCR, CRC), `ecc` (self-calibrating RS frame ECC), `assemble` (merge, multi-pass repair, logical rebuild), `simh` (.tap), `synth` (test generator), `cli` |
+| `tests/` | `test_roundtrip.py` (synthetic end-to-end, QIC-150 and QIC-525), `test_multipass.py` (multi-pass CRC repair) |
+| `scripts/capture_tape_read.sh` | whole-tape capture with the FX2 analyzer (rewind → capture streaming → `dd`) |
+| `scripts/set_read_retries.sh` | lower the drive's read retry count (MODE SELECT page 01h, not saved) |
+| `scripts/drive_dump.sh` | inquiry, mode pages, READ BUFFER IDs 1–6 (firmware, EEPROM, RAM, registers) |
+| `scripts/passive_read.sh` | simple drive read for use alongside a manual capture |
+| `tools/sigrok_capture.sh`, `tools/qfx_capture.py` | manual capture (FX2 / Teensy) |
+| `tools/fwcrc.py`, `tools/hc11dis.py` | firmware CRC verify/re-stamp; bank-aware 68HC11 disassembly |
+| `tools/make_pinout_svg.py` | regenerates `docs/header-pinout.svg` |
+| `firmware/qicflux_t41/` | Teensy 4.1 timestamp capturer (reference design, untested) |
+| `data/` | real captures (xz), drive dumps, firmware images, reference file, decoded `.tap` + reports |
+| `docs/` | design, bring-up, capture results, drive analysis, read-retry control, QFX format, photos, showcase |
+
+## Safety rules
+
+- Source cartridges always write-protected (SAFE).
+- Never ground TEST (pin 2) or pin 6 at power-up; never run self-test 2 or the TEST-jumper erase/write codes
+  with a source tape in the drive.
+- Never download `data/firmware/TDC4200-labelled_0801_CORRUPT_do-not-flash.bin` to a drive (its CRC fails).
+- No firmware writes until there is a tested recovery path for the soldered flash.
+
+The Tandberg reference manual (430508, Aug 97) and SCSI-2 specification (423042, May 97) are cited but not
+included. The firmware images in `data/firmware/` are dumps from the author's own drives, kept for
+preservation and analysis.

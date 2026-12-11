@@ -1,0 +1,32 @@
+    TANDBERG   TDC 4100         =07:
+
+Supported log pages log page  [0x0]:
+  0x00        Supported log pages [sp]
+  0x01        Buffer over-run/under-run [bou]
+  0x02        Write error counters [we]
+  0x03        Read error counters [re]
+  0x30        Tape usage (lto-5, 6) [tu_]
+  0x31        Tape capacity (lto-5, 6) [tc_]
+
+Buffer over-run/under-run log page  [0x1]
+  Parameter code=0x0
+    under-run = 0
+  Parameter code=0x1
+    over-run = 0
+
+Write error counter log page  [0x2]
+  Total rewrites or rereads = 0
+
+Read error counter log page  [0x3]
+  Errors corrected with possible delays = 0
+  Total times correction algorithm processed = 0
+
+Tape usage log page  (LTO-5 and LTO-6 specific) [0x30]
+  unknown Parameter code = 0x0, contents in hex:
+    00 00 40 04 00 00 00 00
+
+
+Tape capacity log page  (LTO-5 and LTO-6 specific) [0x31]
+  unknown Parameter code = 0x0, contents in hex:
+    00 00 40 04 00 00 00 00
+

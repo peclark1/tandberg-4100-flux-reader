@@ -4,7 +4,7 @@ Dec 10, 2026 · Peter E. Clark (live version: [Claude Doc](https://claude.ai/art
 
 ## Summary
 
-Plan: let the TDC 4100 position the head and run the tape, record its read pulses from the rear service header, and decode them in software to a SIMH `.tap`. The decoder exists and passes synthetic round-trip tests; the capture hardware is a design that still needs bring-up on the drive.
+Plan: let the TDC 4100 position the head and run the tape, record its read pulses from the rear service header, and decode them in software to a SIMH `.tap`. **Status (2026-12-10): working end to end on real hardware.** A whole QIC-150 tape captured from header pin 5 with a $10 FX2 analyzer decodes to a SIMH `.tap` byte-identical to the original 2 MB file ([FIRST_CAPTURE.md](FIRST_CAPTURE.md), [showcase report](showcase/flux-capture-report.html)). QIC-525 is covered by synthetic tests only (no QIC-525 media yet).
 
 - **Goal 1 — capture:** every flux transition the read channel sees on each track, including the drive's own re-read passes, at ≥ 24 MHz (Tier 1) or 150 MHz (Tier 2).
 - **Goal 2 — decode:** flux → bit cells → GCR → blocks → CRC → frame ECC → logical records → SIMH `.tap`, with unrecoverable records carrying SIMH's error flag.
@@ -34,20 +34,21 @@ Reference manual Figure 4.3 (2×10 rear jumper field):
 
 | Signal | Manual's meaning | Use here |
 | --- | --- | --- |
-| RPLSTST | Read-pulse test | **Primary flux tap** — expected one pulse per qualified flux transition, before the PLL |
-| RCLK | Read clock from data separator | Validation: sample read data on it (clocked mode) |
+| RPLSTST | Read-pulse test | **Flux tap — confirmed, pin 5.** One ~417 ns pulse per flux reversal, before the PLL |
+| RCLK | Read clock from data separator | **Confirmed, pin 7.** ~935 kHz free-running, locks ~1.15–1.2 MHz on QIC-150 |
 | RDTST | Read-data test | Validation: the drive's own separated bitstream |
 | BITSHITST* | Bit-shift test | Probe; possibly a timing-margin output |
 | BRDIN* / BRDOUT* | Serial in/out for the TDT 4120 BIRD test system | 68HC11 SCI — service protocol and bootstrap loading |
 | BOOT | — | Probably forces 68HC11 bootstrap mode (load code into RAM over SCI, flash untouched) |
 | TEST + SEL0–2 | Power-up test selection | **Never use codes 0, 1, 5 or 6 (burn-in, self-test 2, erase, write+erase) with a source tape** — they write. Wind/rewind (7) is safe. |
 
-Pin positions as drawn (top row, left→right, viewed from the rear): BRDOUT*, BRDIN*, RPLSTST, RCLK, key, PAR, SEL2, SEL1, SEL0, PWRTERM. Bottom row: TEST, then BOOT, RDTST, BITSHITST*, grounds as jumper partners. The drawing is ambiguous — confirm every pin with meter and scope.
+Pin numbering used throughout: odd pins on the top row of the drive (1 OUT, 3 IN, 5 RPLSTST, 7 RCLK, 9 key, 11/13/15 SELECT 2/1/0 = SCSI ID, 17 PARITY, 19 TPWR), even pins on the bottom row (2 TEST, 4 ?, 6 BOOT? steady high, 8 bursts during reads, 10 block-valid flag, 12–20 GND). Diagram: [header-pinout.svg](header-pinout.svg); photo: [photos/rear_service_header.jpg](photos/rear_service_header.jpg).
 
 ### Firmware and drive dump
 
 Details: [DRIVE_DUMP_ANALYSIS.md](DRIVE_DUMP_ANALYSIS.md).
 
+- **Dumps archived:** [`data/drive/`](../data/drive/) (two full dumps), firmware image in [`data/firmware/`](../data/firmware/).
 - **The drive runs TDC 4100 firmware rev 07:08** (INQUIRY `=07:`, built 05.31.95), serial SN41413055. The earlier `tdc4100-0801.bin` is a different TDC 4200-labelled image whose CRC does not verify — do not flash it.
 - **Firmware CRC solved:** CRC-32 poly 0x140A0445, preset ones, MSB-first, no inversion, over 131,072 bytes — the QIC-525 block CRC (`tools/fwcrc.py`).
 - **Memory map:** registers $0000–$005F, internal RAM $0060–$03FF, ASIC I/O $0800, EEPROM $0E00–$0FFF, flash $1000–$1FFF and $4000–$FFFF, 8 KB external RAM $2000–$3FFF.
@@ -126,7 +127,7 @@ Firmware (`firmware/qicflux_t41`) is an **untested reference**; items marked VER
 
 1. Cartridge on SAFE. Start the capturer, then `scripts/passive_read.sh /dev/nstN outdir` on a Linux host with a SCSI HBA.
 2. The drive does format detection from reference bursts, head positioning, serpentine turnarounds and retries; every pass is captured.
-3. Error Recovery page 01h: read retry count 1–24 (default 24); TB = 1 transfers unrecoverable blocks anyway. Retries include **multistep off-track alignment**, i.e. extra passes at different head offsets.
+3. Error Recovery page 01h: read retry count 1–24 (default 24); TB = 1 transfers unrecoverable blocks anyway. Each retry stops, backs up (~65 blocks observed) and re-reads — hard on weak tapes and brake bands. `scripts/set_read_retries.sh 1` (not saved) cuts this to one re-read per bad block: [READ_RETRIES.md](READ_RETRIES.md).
 4. The drive's own read is saved as the reference for validating the flux decode.
 
 Limits: stops at EOD, follows the firmware's track choice, may abandon a badly damaged track.
@@ -154,8 +155,9 @@ python3 -m qicflux run cap.bin --samplerate 24e6 --clocked 1,2 --format qic525 -
 
 1. **Import** (`fluxio.py`): sigrok binary, `.qfx`, CSV; streamed in chunks.
 2. **Clock recovery** (`pll.py`): 1T from the interval histogram, then 1T/2T/3T quantization against a centred 48-interval moving estimate, 3 refinement passes; tracks ±6 % ISV; > 3T flagged.
+   **Tracking-PLL retry** (`dpll.py`, numba): every CRC-bad block is re-decoded from its own flux window with a phase/frequency-tracking PLL that rides through short dropouts, at five loop gains.
 3. **Sync + GCR + CRC** (`blocks.py`): ≥ 16 ones + `00111`, fixed-length decode, bulk numpy CRC, variant auto-lock.
-4. **Merge** (`assemble.py`): first CRC-good copy per physical address across all passes; bad blocks' addresses re-derived from good neighbours in time.
+4. **Merge** (`assemble.py`): first CRC-good copy per physical address across all passes; bad blocks' addresses re-derived from good neighbours in time. **Multi-pass repair:** an address that never read CRC-good is rebuilt by a per-byte vote across all its readings, with disputed bytes searched under the CRC; accepted only if exactly one candidate passes and the false-match odds are ≤ 5 %.
 5. **Frame ECC** (`ecc.py`): self-calibrating RS search (16 primitive polys × root offsets × order × CB3 coverage × frame phase) on complete good frames; rebuilds ≤ 2 blocks per frame; CRC-only fallback.
 6. **Logical rebuild:** QIC-02 fixed data → `--record-size` records; variable records from partial/end/short block types; filemarks/setmarks → tapemarks; cancel removes preceding filemark; filler/ident/EOR skipped; EOD → end-of-medium.
 7. **Unrecoverable data** emitted in place with SIMH class 8; damaged blocks between filemark/filler and filler/end inferred as filler.
@@ -178,12 +180,22 @@ The drive can write: make known-content test tapes on scratch cartridges first.
 | Clocked mode (RCLK + data, QIC-150) | Byte-exact |
 | QFX unwrap across 0.9–50 ms gaps + DMA races | 0-tick error |
 
+### Verified on the real drive (QIC-150, 2026-12-10)
+
+| Capture | Result |
+| --- | --- |
+| 5 s, start of track 0 | 48 blocks, all CRC-good |
+| 60 s, 2 MB random file (from block 1369) | 2,730 blocks all CRC-good, byte-identical; dropout block 3865 rebuilt by multi-pass repair |
+| Whole tape from BOT, 23.4 s | 4,098 blocks all CRC-good (12 via PLL retry); `.tap` 4,096 records, byte-identical |
+
+Captures, decoded `.tap` files and per-block reports: [`data/`](../data/README.md).
+
 ### Bring-up on the real drive
 
-- [ ] `scripts/drive_dump.sh` — inquiry, mode pages, READ BUFFER IDs 1–6 (EEPROM vectors, model).
-- [ ] Scope the rear header during a known-good QIC-150 read: RPLSTST, RCLK, RDTST polarity/levels/pulse width; meter-check bottom row and ground.
-- [ ] Write test tapes (scratch QIC-150 and QIC-525): fixed `tar`, variable `dd` sizes 1/77/255/256/1023/1025/5000, filemarks, a setmark if possible.
-- [ ] Capture with Tier 1 in Mode A, decode, compare byte-for-byte with source and with the drive's read → settles CRC variant, ECC parameters, `--var-count`.
+- [x] `scripts/drive_dump.sh` — inquiry, mode pages, READ BUFFER IDs 1–6 (EEPROM vectors, model).
+- [x] Scope the rear header during a known-good QIC-150 read: RPLSTST, RCLK, RDTST polarity/levels/pulse width; meter-check bottom row and ground.
+- [ ] Write test tapes (scratch QIC-150 and QIC-525): fixed `tar`, variable `dd` sizes 1/77/255/256/1023/1025/5000, filemarks, a setmark if possible. *QIC-150 random 2 MB file done; QIC-525 needs DC6320/DC6525 media.*
+- [x] Capture with Tier 1 in Mode A, decode, compare byte-for-byte with source and with the drive's read → QIC-150 CRC variant settled (preset ones); QIC-525 ECC and `--var-count` still need a QIC-525 tape.
 - [ ] Cross-check with `--clocked` on RCLK/RDTST.
 - [ ] Then real tapes: ≥ 2 passes each, `qicflux run` on all passes, check JSONL for bad addresses.
 - [ ] Tier 2: build probe board + Teensy, clear VERIFY items, compare against Tier 1.
@@ -192,13 +204,14 @@ The drive can write: make known-content test tapes on scratch cartridges first.
 
 | Question | Why it matters | How it gets settled |
 | --- | --- | --- |
-| Is RPLSTST raw qualified pulses, always enabled, how wide? | Direct capture vs toggle FF; `--edges` | Scope during a QIC-150 read |
+| Is RPLSTST raw qualified pulses, always enabled, how wide? | Direct capture vs toggle FF; `--edges` | Settled: ~417 ns positive pulses, `--edges rising` |
 | QIC-525 ECC parameters | Frame repair | Auto-calibrated; confirm on a test tape |
 | Short variable block byte-count location | Exact variable record lengths | Test tape with odd sizes; set `--var-count` (auto is UNVERIFIED) |
 | Firmware CRC | Only for Mode B3 | Solved: CRC-32 0x140A0445, preset ones |
 | Model | RE accuracy | Resolved: drive is TDC 4100 rev 07:08 |
 | Teensy VERIFY items | Tier 2 works at all | BRINGUP.md; Tier 1 fallback |
-| Fragile media | Every pass wears the tape | Retension, clean head, capture valuable tapes ≥ 2× in the first session |
+| Fragile media | Every pass and every retry wears the tape and brake band | Read retries 1 ([READ_RETRIES.md](READ_RETRIES.md)), clean head, capture every pass and decode them together |
+| Pins 4 and 8 | Possibly useful diagnostics | Analyzer during reads with errors |
 
 **Safety:** cartridge on SAFE always; never self-test 2 or TEST-jumper erase/write modes with a source tape; keep the write-gate monitor connected and stop if it toggles.
 

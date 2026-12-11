@@ -1,0 +1,4 @@
+2026-12-10_wholetape_2MB_from_BOT.bin: bit cell 19.77 ticks = 823.7 ns (nominal QIC-150 833.3 ns, speed 101.2 %)
+2026-12-10_wholetape_2MB_from_BOT.bin: 4383 blocks found, 4365 CRC-good (12 via tracking-PLL retry), CRC variant preset1
+merged: 4098 unique addresses, 4098 CRC-good before ECC
+wrote data/decoded/wholetape_from_BOT.tap: {'records': 4096, 'bad_records': 0, 'tapemarks': 2, 'bytes': 2097152}

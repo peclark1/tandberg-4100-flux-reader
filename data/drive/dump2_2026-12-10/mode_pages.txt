@@ -1,0 +1,23 @@
+    TANDBERG   TDC 4100         =07:   peripheral_type: tape [0x1]
+Mode parameter header from MODE SENSE(6):
+ 00     63 04 10 08
+  Mode data length=100, medium type=0x04, specific param=0x10, longlba=0
+  Block descriptor length=8
+> General mode parameter block descriptors:
+   Density code=0xf
+ 00     0f 00 00 00 00 00 00 00
+
+>> Read-Write error recovery, page_control: current
+ 00     81 0a 28 18 00 00 00 00  10 00 00 00
+>> Disconnect-Reconnect, page_control: current
+ 00     82 0e 10 10 00 00 00 00  00 00 00 00 00 00 00 00
+>> Device configuration, page_control: current
+ 00     90 0e 00 00 14 14 00 00  e0 00 38 00 00 00 00 00
+>> Medium Partition [1], page_control: current
+ 00     91 06 01 00 00 00 00 00
+>> page_code: 0x20, page_control: current
+ 00     a0 0a 00 00 18 08 00 00  88 00 00 00
+>> page_code: 0x21, page_control: current
+ 00     a1 0a ff ff ff ff ff ff  ff ff ff ff
+>> page_code: 0x22, page_control: current
+ 00     a2 0a ff ff ff ff ff ff  ff ff ff ff

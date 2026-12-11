@@ -1,0 +1,5 @@
+2026-12-10_60s_2MB_from_block1369.bin: bit cell 19.94 ticks = 830.7 ns (nominal QIC-150 833.3 ns, speed 100.3 %)
+2026-12-10_60s_2MB_from_block1369.bin: 3184 blocks found, 3166 CRC-good (11 via tracking-PLL retry), CRC variant preset1
+addr 3865: recovered by multipass: 5 passes, 3 searched bytes, 2304 combos, FP 0.035
+merged: 2730 unique addresses, 2730 CRC-good before ECC
+wrote data/decoded/60s_from_block1369.tap: {'records': 2728, 'bad_records': 0, 'tapemarks': 2, 'bytes': 1396736}

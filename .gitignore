@@ -1,10 +1,12 @@
 __pycache__/
 *.pyc
-# captures and outputs (large / tape-specific)
-*.bin
-*.qfx
-*.tap
+# working captures and outputs at the top level / scratch (archived copies live under data/)
+/*.bin
+/*.qfx
+/*.tap
+/*.jsonl
 *.heat.csv
-*.jsonl
-# vendor material: Tandberg firmware images and manuals are not redistributed here
+*.state
+*.sigrok.log
+# vendor manuals are not redistributed (see README)
 *.pdf

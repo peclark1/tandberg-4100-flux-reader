@@ -1,7 +1,7 @@
 # Drive dump analysis — TDC 4100 SN41413055 (2026-12-10)
 
 Source: `scripts/drive_dump.sh` run against the drive (inquiry, VPD, log pages, READ BUFFER IDs 1–6).
-The binary dumps themselves are not committed (vendor firmware / drive-unique calibration).
+Both dumps are archived in [`data/drive/`](../data/drive/); the firmware image is also in [`data/firmware/`](../data/firmware/) (see [data/README.md](../data/README.md) for checksums).
 
 ## Identity
 
@@ -27,7 +27,7 @@ Keep the two dumps as the master backup before any firmware or service-port writ
 | Page | Raw | Meaning |
 | --- | --- | --- |
 | Header | `63 04 10 08`, density `0F`, block length 0 | medium type 04, buffered mode 1, **WP = 0** (cartridge in drive was not write-protected), density 0Fh (QIC-120), variable block |
-| 01h Read-write error recovery | `28 18 … 10` | **TB = 1** (failing block still transferred), EER = 1, PER = 0; **read retries 24**, write retries 16 — ideal for Mode A passive capture (every retry = another flux pass) |
+| 01h Read-write error recovery | `28 18 … 10` | **TB = 1** (failing block still transferred), EER = 1, PER = 0; **read retries 24**, write retries 16 — good for capture (every retry = another flux pass) but hard on weak tapes; read retries can be lowered to 1 — see [READ_RETRIES.md](READ_RETRIES.md) |
 | 02h Disconnect-reconnect | `10 10 …` | buffer full / empty ratios 16 |
 | 10h Device configuration | `00 00 14 14 00 00 e0 00 38` | write/read buffer ratios 20, block IDs supported, report setmarks, EOD defined, SEW |
 | 11h Medium partition | `01 00 …` | single partition |

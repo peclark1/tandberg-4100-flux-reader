@@ -10,13 +10,21 @@
 ## 1. Drive interrogation
 `scripts/drive_dump.sh /dev/sgN dump/` — keep `rb_id4.bin` (68HC11F1 EEPROM incl. vectors $FFC0-$FFFF) with the flash image for disassembly.
 
-## 2. Identify the service header signals (scope, drive reading a good QIC-150 tape)
-- RPLSTST: expect activity only while reading; intervals cluster at ~833/1667/2500 ns (QIC-150) or 417/833/1250 ns (QIC-525). Note pulse width and polarity. If < 60 ns: fit the toggle flip-flop and use `--edges both`.
-- RCLK: continuous ~1.2 MHz (QIC-150) / ~2.4 MHz (QIC-525) while locked.
-- RDTST: changes synchronously with RCLK. Try `--clocked 1,2`, with/without `--data-invert` / `--data-nrzi`, until CRCs pass.
-- Confirm GND pins and the bottom-row layout with a meter.
+## 2. Service header signals — done (2026-12-10)
+Identified with an 8-channel FX2 analyzer at 24 MHz while the drive read a protected QIC-150 tape
+(details: [FIRST_CAPTURE.md](FIRST_CAPTURE.md), diagram above):
+- **Pin 5 RPLSTST** — the flux tap. Positive ~417 ns pulses, one per flux reversal, on a 208 ns timing grid;
+  intervals cluster at ~0.83 / 1.67 / 2.5 µs. Decode with `--edges rising`. No toggle flip-flop needed.
+- **Pin 7 RCLK** — drive read clock: free-runs ~935 kHz, locks to the data (~1.15–1.2 MHz on QIC-150).
+- Pin 6 steady high (BOOT?) — leave alone. Pin 8 pulse bursts during reads, not identified. Pin 10 high
+  while good blocks pass (block-valid flag). Pin 4 not identified. Pin 9 is the key. Even pins 12–20 = GND.
+- Wiring used: D0 yellow → 5, D1 green → 6, D2 blue → 7, D3 purple → 8, D4 white → 10, GND → 12.
 
-## 3. Test tapes (scratch cartridges only)
+Capture a whole read with `scripts/capture_tape_read.sh OUT.bin` (rewinds, starts the analyzer, starts `dd`
+only once the capture is streaming, stops the capture when `dd` ends). On weak tapes use `RETRIES=1` —
+see [READ_RETRIES.md](READ_RETRIES.md).
+
+## 3. Test tapes (scratch cartridges only) — QIC-150 done, QIC-525 pending (no DC6320/DC6525 media yet)
 Write known data (fixed tar, variable dd with sizes 1, 77, 255, 256, 1023, 1025, 5000; filemarks), capture, decode, compare.
 Record: CRC variant reported, ECC parameters reported, which `--var-count` gives exact sizes.
 

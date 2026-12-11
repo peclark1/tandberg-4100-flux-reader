@@ -1,0 +1,4 @@
+>>>>>> try again with a '-6' switch for a 6 byte MODE SENSE command
+Illegal request, Invalid opcode
+sg_modes failed: Illegal request, Invalid opcode
+    TANDBERG   TDC 4100         =07:   peripheral_type: tape [0x1]

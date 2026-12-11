@@ -1,0 +1,4 @@
+2026-12-10_read5s_track0.bin: bit cell 20.45 ticks = 852.3 ns (nominal QIC-150 833.3 ns, speed 97.8 %)
+2026-12-10_read5s_track0.bin: 60 blocks found, 56 CRC-good (1 via tracking-PLL retry), CRC variant preset1
+merged: 48 unique addresses, 48 CRC-good before ECC
+wrote data/decoded/read5s_track0.tap: {'records': 45, 'bad_records': 0, 'tapemarks': 0, 'bytes': 23040}
