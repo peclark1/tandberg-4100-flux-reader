@@ -327,3 +327,16 @@ Cause (owner): damage from removing degraded, sticky brake bands that had adhere
 during decades of storage. Most cartridges in the collection have such a spot where the band rested, near
 the start of the tape and across the full tape width, so every track crosses it. The spot is getting worse
 with passes; keep passes over it to a minimum (RETRIES=1, clean the head) and capture every pass.
+
+### Choosing a permanent adapter
+
+A genuine FTDI USB-TTL adapter with both lines inverted in its EEPROM replaces the RS-232 adapter and diode
+clamp; pin 1 still needs a 4.7 kΩ pull-up to +5 V (open-collector output) and a 1 kΩ series resistor on TX is
+cheap protection. Prefer 5 V signal levels (FTDI TTL-232R-5V, SparkFun DEV-09718, Adafruit FTDI Friend set to
+5 V); 3.3 V FTDI parts (TTL-232R-RPi, UMFT234XF) should also work into the drive's TTL input. CH340, CP2102 and
+PL2303 adapters cannot invert.
+
+Acceptance test for any FT232R adapter (clones are common):
+1. `udevadm info -q property -n /dev/ttyUSB0 | grep ID_SERIAL_SHORT` — `A50285BI` is the common clone serial.
+2. `sudo ~/venvs/tdc/bin/python tools/ft232r_invert.py --apply`, replug, run again without `--apply`: it must
+   report `invert TXD=on RXD=on`. Clones accept the write silently and keep the old value.
