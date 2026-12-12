@@ -23,6 +23,13 @@ blocks decoded from one continuous, retry-free pass ([docs/SERVICE_PORT.md](docs
   service port (peek/poke/call monitor): [docs/SERVICE_PORT.md](docs/SERVICE_PORT.md)
 - Captures, firmware dumps and decoded outputs: [data/](data/README.md)
 
+## Read strategy for damaged cartridges
+
+![Read strategy](docs/read-strategy.svg)
+
+Survey every track once without stopping, map the damaged regions, then re-read only those, gently.
+Details: [docs/READ_STRATEGY.md](docs/READ_STRATEGY.md).
+
 ## Rear service header pinout
 
 ![TDC 4100 rear service header pinout](docs/header-pinout.svg)

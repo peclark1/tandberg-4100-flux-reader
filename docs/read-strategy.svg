@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="400" viewBox="0 0 680 400" font-family="Helvetica, Arial, sans-serif" role="img">
+<title>Gentle read strategy for damaged QIC cartridges</title>
+<desc>Serpentine tracks with a brake-band damage zone near the start of the tape crossing every track, and a four-stage process: survey each track non-stop, map bad regions, plan with a wear budget, then gentle re-reads, with safety interlocks throughout.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="#5E5E5E" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect width="680" height="400" fill="#ffffff"/>
+<rect x="60" y="44" width="560" height="112" rx="8" fill="#F6F6F4" stroke="#B3B3B3" stroke-width="0.75"/>
+<g stroke="#878787" stroke-width="1.5">
+<line x1="84" y1="62" x2="596" y2="62" marker-end="url(#arrow)"/>
+<line x1="596" y1="84" x2="84" y2="84" marker-end="url(#arrow)"/>
+<line x1="84" y1="106" x2="596" y2="106" marker-end="url(#arrow)"/>
+<line x1="596" y1="128" x2="84" y2="128" marker-end="url(#arrow)"/>
+<line x1="84" y1="146" x2="596" y2="146" opacity="0.5" stroke-dasharray="4 4"/>
+</g>
+<rect x="128" y="50" width="22" height="100" rx="3" fill="#F0997B" fill-opacity="0.85" stroke="#993C1D" stroke-width="0.75"/>
+<text x="60" y="176" font-size="12" fill="#5E5E5E">Start of tape</text>
+<text x="620" y="176" font-size="12" fill="#5E5E5E" text-anchor="end">End of tape</text>
+<text x="128" y="198" font-size="12" fill="#993C1D">Brake-band damage crosses every track</text>
+<g font-size="14" text-anchor="middle">
+<rect x="50" y="232" width="130" height="56" rx="8" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.75"/>
+<text x="115" y="255" fill="#085041" font-weight="bold">Survey</text>
+<text x="115" y="275" fill="#0F6E56" font-size="12">One pass per track</text>
+<rect x="200" y="232" width="130" height="56" rx="8" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.75"/>
+<text x="265" y="255" fill="#085041" font-weight="bold">Map</text>
+<text x="265" y="275" fill="#0F6E56" font-size="12">Bad regions</text>
+<rect x="350" y="232" width="130" height="56" rx="8" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.75"/>
+<text x="415" y="255" fill="#085041" font-weight="bold">Plan</text>
+<text x="415" y="275" fill="#0F6E56" font-size="12">Wear budget</text>
+<rect x="500" y="232" width="130" height="56" rx="8" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.75"/>
+<text x="565" y="255" fill="#085041" font-weight="bold">Gentle re-reads</text>
+<text x="565" y="275" fill="#0F6E56" font-size="12">Rest, reverse</text>
+</g>
+<g stroke="#5E5E5E" stroke-width="1.5">
+<line x1="180" y1="260" x2="196" y2="260" marker-end="url(#arrow)"/>
+<line x1="330" y1="260" x2="346" y2="260" marker-end="url(#arrow)"/>
+<line x1="480" y1="260" x2="496" y2="260" marker-end="url(#arrow)"/>
+</g>
+<rect x="50" y="312" width="580" height="44" rx="8" fill="#F6F6F4" stroke="#B3B3B3" stroke-width="0.75"/>
+<text x="72" y="339" font-size="14" font-weight="bold" fill="#2C2C2C">Interlocks</text>
+<text x="170" y="339" font-size="12" fill="#5E5E5E">Slip check · no stops near reel ends · every pass captured</text>
+</svg>

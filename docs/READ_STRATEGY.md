@@ -1,5 +1,7 @@
 # Read strategy for damaged cartridges (draft, 2026-12-11)
 
+![Read strategy: survey, map, plan, gentle re-reads, with interlocks](read-strategy.svg)
+
 Goal: get every recoverable block off a fragile cartridge with the least mechanical stress — no firmware retry
 storms, few stops, gentle motion near the ends of the reel — by driving the tape through the service port and
 capturing raw flux on every pass.
