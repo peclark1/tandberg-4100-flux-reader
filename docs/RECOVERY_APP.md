@@ -10,18 +10,32 @@ Platforms: Ubuntu (Wayland) first, macOS and Windows. GUI toolkit: **Qt 6 via Py
 `tests/test_recover_engine.py`). The real-drive backend (`qicrecover/real.py`) is **experimental and untested on
 hardware**: it can only survey track 0, because head seeking to other tracks over the service port is not done yet.
 
-The GUI is a six-step wizard: **Setup → Survey pass → Damage map → Re-read plan → Gentle re-reads → Export**.
-Each step explains what will happen and has one main button. **Next** lights up only when that step is
-finished, and later steps stay locked until then. Finished steps (✓) can be revisited with Back or by clicking
-them. The large **activity panel** shows what the engine is doing right now. It has:
-- a phase badge (SURVEY, POSITIONING, RE-READ, RESTING, DECODING, DONE, STOPPED, SAFETY STOP);
-- a headline such as "Region 9, track 3: attempt 1 of 2" and a live line such as "Run-up: 107 blocks before
-  the damaged area" or "Now attempting recovery of block 2,218";
-- a strip for the current attempt (run-up → damaged blocks → run-out, with the head moving along it), the
-  rest countdown and overall progress;
-- a results feed (newest first): one line per track during the survey, and one line per damaged block after
-  each re-read attempt, e.g. "Block 2,216: recovered on attempt 1 (combined 2 damaged reads)" or
-  "Block 2,219: 4 of 512 bytes still failing after attempt 2".
+![Ready to start (simulated drive)](recovery-app/start.png)
+
+The window has a header, a stepper, the tape map, a right-hand column and a footer.
+- **Header:** the cartridge (format, tracks, blocks per track), the engine connection and whether the tape is
+  moving, and **STOP TAPE**. STOP is outlined while the tape is stopped and solid red while it moves.
+- **Stepper:** **Setup → Survey → Damage map → Re-read plan → Gentle re-reads → Export**. Finished steps
+  show ✓ and can be revisited. Later steps unlock as each one is finished.
+- **Tape map (the main card):** tracks as rows, BOT to EOT left to right. Good blocks are muted green, so
+  damage stands out: red for bad, blue for recovered. Rows with no data are dashed. The good / recovered /
+  bad counts are in the card header. Hover any block for its read history; click a region to select it,
+  and its summary appears under the map.
+- **Right-hand column, step card:** "Step n of 6", what the step does, one main button, the result, a
+  progress bar with time left while it runs, and Back / Next. Only one button is highlighted at a time: the
+  step's action until it is done, then Next. While a survey or re-read runs, the action becomes **Pause after
+  this pass**, which stops cleanly between passes, never mid-pass (STOP is for emergencies).
+- **Right-hand column, live card:** a phase badge (READY, SURVEY, POSITIONING, RE-READ, RESTING, DECODING,
+  DONE, PAUSED, STOPPED, SAFETY STOP), a headline such as "Region 9, track 3: attempt 1 of 2", and a
+  live line such as "Run-up: 107 blocks before the damaged area" or "Now attempting recovery of block
+  2,218". It also shows the attempt strip (run-up → damaged blocks → run-out with the head moving along
+  it) and the rest countdown. Below that is the results feed, newest first: one line per track during the
+  survey, and one line per damaged block after each re-read, e.g. "✓ 781 recovered on try 2 · offset +1 ·
+  PLL retry" or "✕ 230 4 of 512 bytes still failing · try 2". When nothing is running, this card says what
+  the current step will do next.
+- **Right-hand column, Manual tape control:** collapsed to one line until needed. After a tape-slip safety
+  stop it opens, turns red and moves up under the step card.
+- **Footer:** the latest log line and the project folder. **Log** expands the full log.
 
 At 90 ips a block passes the head in about 5 ms, so a damaged region goes by in a fraction of a second, and
 blocks are decoded after each pass, from the capture. The strip shows the head crossing the region live; the
@@ -39,7 +53,8 @@ plus an outer-wrap zone near the end and a few single-track defects.*
 
 ![Re-read in progress (simulated drive)](recovery-app/rereading.png)
 
-*During the re-reads: the attempt strip, the plan progress and the per-block results.*
+*During the re-reads: plan progress and time left in the step card; the attempt strip and per-block results
+in the live card.*
 
 ![After gentle re-reads (simulated drive)](recovery-app/after-rereads.png)
 
@@ -67,7 +82,7 @@ cartridge. The engine then:
 
 The other safety stop is the capture dying while the tape moves; that one needs only Retry.
 
-**Manual tape control** (under the activity panel):
+**Manual tape control** (the collapsible box in the right-hand column; it opens by itself after a safety stop):
 - **Jog reverse / Jog forward**, 0.25 to 2 s per press, slow (about a third of read speed) when the drive
   supports it. Use them to take up the slack while watching the reels through the cartridge window.
 - The capture runs during every jog (nothing moves without it).
@@ -85,11 +100,13 @@ bad). When one pixel covers several blocks, it shows the worst one and the count
 
 ![Tape-slip safety stop (simulated)](recovery-app/slip-safety-stop.png)
 
-*Simulated slip (`--sim-slip-after 4`): automatic reading is locked; jog and retry are offered.*
+*Simulated slip (`--sim-slip-after 4`): automatic reading is locked, and the manual controls open in red under
+the step card, offering jog and retry.*
 
 ![Block history on hover (simulated, tape written one step off-track)](recovery-app/hover.png)
 
-*Hovering a brake-band block: five reads, including a re-read with head offset +1, still 3 bytes missing.*
+*Hovering a brake-band block: its reads so far (survey, travel and re-reads, with direction and head offset) and
+how many bytes are still missing.*
 
 ## Running it
 
@@ -105,6 +122,8 @@ python -m qicrecover.gui --real --serial /dev/ttyUSB0 --project ~/qic-projects/c
 
 Each run uses a project folder (default `~/qic-projects/<date-time>`); give the same `--project` again to resume.
 On Ubuntu the GUI runs natively on Wayland; if Qt complains about the "xcb" plugin, install `libxcb-cursor0`.
+The design uses the Inter and JetBrains Mono fonts when they are installed (`sudo apt install fonts-inter
+fonts-jetbrains-mono`); otherwise it falls back to the system fonts.
 The engine can also run alone: `python -m qicrecover.server --sim --project DIR --port 47401`, and a GUI can attach
 with `python -m qicrecover.gui --connect 47401`.
 
@@ -201,8 +220,9 @@ reason), `export/` (SIMH `.tap`, report).
 JSON objects, one per line, over `127.0.0.1` (works the same on Linux, macOS, Windows).
 Requests `{"id": 7, "cmd": "survey", "args": {...}}` → replies `{"id": 7, "ok": true, "result": ...}`.
 Every message from the engine is broadcast to all clients; replies are `{"event": "reply", "id": 7, "ok": true,
-"result": ...}`. Commands: `setup {write_protected}`, `survey {tracks?}`, `make_plan {budget?}`, `run_plan`,
-`export` (long-running, one at a time), and `status`, `map`, `activity`, `settings {...}`, `stop`, `shutdown` (immediate).
+"result": ...}`. Commands: `setup {write_protected}`, `survey {tracks?}`, `make_plan {budget?}`, `run_plan`, `jog`, `retry`,
+`export` (long-running, one at a time), and `status`, `map`, `activity`, `block_info`, `settings {...}`,
+`pause` (finish the current pass, then stop), `stop`, `shutdown` (immediate).
 Events: `state`, `log`, `activity` (phase, headline, sub-line, progress), `head` (track, position, direction,
 block address, a plain-language detail line, and during re-reads the run-up/region/run-out strip), `detail`
 (e.g. "decoding the capture"), `results` (per-track survey lines, per-block re-read outcomes with bytes still
@@ -210,17 +230,12 @@ failing), `motion`, `pass`, `rest` (seconds left and why), `map`, `idle`. The se
 it sends an action's reply, so the next action can be sent at once. If the last client disconnects while the tape is moving, the engine stops it.
 
 ## GUI (`qicrecover/gui`)
-- **Wizard steps** (left): ✓ done, ▶ current, later steps locked until the current one is finished.
-- **Wizard page** (below the map): "Step n of 6", what the step does, its main button, its result, and
-  Back / Next (Next is highlighted when the step is done; on the re-read step it offers "Skip remaining
-  re-reads" with a confirmation).
-- **Activity panel** (beside the wizard page): phase badge, headline, live detail line, attempt strip, rest
-  countdown, overall progress, results feed and session tally.
-- **Tape map** (centre): tracks as rows, physical position as columns; each block coloured by state
-  (unread, good, recovered by PLL/multipass, bad); damage regions outlined; live head
-  cursor; hover for details; click a region to select it.
-- **Details** (right): cartridge, block counts, selected region (blocks, still bad, re-read attempts against
-  the wear budget, and how many times the tape has passed over it in total).
-- **Log** (bottom): engine log and motion log.
-- **STOP** (top right): always visible, always enabled.
+- `main.py`: the window: header, stepper, map card, right-hand column (step card, live card, manual control),
+  footer and log. It also holds the wizard state (which steps are done and which are reachable).
+- `theme.py`: the one dark palette, fonts (Inter if installed, else the system sans; JetBrains Mono / Ubuntu
+  Mono / DejaVu Sans Mono for numbers) and the Qt stylesheet. Colour is reserved for data and status.
+- `widgets.py`: cards, step pills, phase badge and the collapsible section. `tapemap.py`: the painted map.
+  `activity.py`: the live card and the manual control body. `conn.py`: JSON-lines socket to the engine.
+  `shot.py`: headless walkthrough with screenshots (`--screenshot PREFIX`, `SHOT_SCENARIO=slip`).
 - Launch: `python -m qicrecover.gui --sim` (starts an engine with the simulator) or `--real --serial /dev/ttyUSB0`.
+  Simulator options: `--sim-slip-after N`, `--sim-write-offset STEPS`, `--sim-dropout RATE`.

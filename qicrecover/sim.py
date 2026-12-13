@@ -146,7 +146,8 @@ class SimDrive(DriveBackend):
         self.t += 8.0                     # rewind + one-block read
 
     def capabilities(self):
-        return {"head_offset_steps": 2, "jog": True, "slow_jog": True, "slip_check": True}
+        return {"head_offset_steps": 2, "jog": True, "slow_jog": True, "slip_check": True,
+                "time_scale": self.speedup}
 
     def seek_track(self, track, offset=0):
         if self.vel:

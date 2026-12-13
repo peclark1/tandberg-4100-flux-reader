@@ -79,3 +79,19 @@ def test_stop_request():
     with pytest.raises(Stopped):
         e._pass("survey", 0, "forward", None, None, "test")
     assert not d.moving()
+
+
+def test_pause_between_passes_and_estimate():
+    d, e = make()
+    e.setup(True)
+    assert e.estimate()["survey_s"] > 0
+    e.request_pause()                 # survey() clears it at start: pause from inside the first rest instead
+    orig = e._rest_if_needed
+
+    def rest_then_pause(direction):
+        e.request_pause()
+        orig(direction)
+    e._rest_if_needed = rest_then_pause
+    s = e.survey()
+    assert e.interrupted == "survey" and s["tracks_done"] == [0]   # first track finished, then paused
+    assert not d.moving()

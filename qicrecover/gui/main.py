@@ -6,6 +6,9 @@
 
 The GUI never moves the tape itself: it sends requests to the engine process, which owns every safety rule.
 Closing the window, or the GUI crashing, stops the tape (the engine stops on disconnect).
+
+Layout: header (cartridge, connection, STOP) / stepper / tape map card + right column (step card, live card,
+manual tape control) / footer (latest log line, expandable log).
 """
 from __future__ import annotations
 
@@ -18,21 +21,44 @@ import sys
 import time
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QFont, QTextCursor
-from PySide6.QtWidgets import (QApplication, QCheckBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
-                               QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
-                               QPushButton, QSpinBox, QSplitter, QStackedWidget, QToolTip, QVBoxLayout,
-                               QWidget)
+from PySide6.QtGui import QTextCursor
+from PySide6.QtWidgets import (QApplication, QCheckBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QMainWindow,
+                               QMessageBox, QPlainTextEdit, QProgressBar, QScrollArea, QSizePolicy, QSpinBox,
+                               QToolTip, QVBoxLayout, QWidget)
 
+from . import theme as T
 from .activity import ActivityPanel, ManualPanel
 from .conn import EngineConnection
 from .tapemap import TapeMap
+from .widgets import Card, Collapsible, Stepper, button, label, set_kind
 
-STEPS = ["Setup", "Survey pass", "Damage map", "Re-read plan", "Gentle re-reads", "Export"]
+STEPS = ["Setup", "Survey", "Damage map", "Re-read plan", "Gentle re-reads", "Export"]
+TITLES = ["Setup", "Survey pass", "Damage map", "Re-read plan", "Gentle re-reads", "Export"]
 SETUP, SURVEY, MAP, PLAN, REREAD, EXPORT = range(6)
-PRIMARY = ("QPushButton{background:#185FA5;color:white;font-weight:bold;border-radius:5px;padding:6px 18px}"
-           "QPushButton:disabled{background:#5F5E5A;color:#B4B2A9}")
-PLAIN = "QPushButton{padding:6px 18px}"
+
+GUIDE = {
+    SETUP: ("Getting started", "<ol style='margin-left:-20px'><li>Insert the cartridge with its write-protect switch "
+            "set to SAFE.</li><li>Open the drive: the app identifies the cartridge and does one short prime "
+            "read.</li><li>Nothing else moves the tape until you start the survey.</li></ol>"),
+    SURVEY: ("What happens next", "<ol style='margin-left:-20px'><li>Track 0 is read forward, start to end, "
+             "without stopping.</li><li>The tape rests, then track 1 is read in reverse, and so on.</li>"
+             "<li>The survey stops at the first track with no data.</li></ol>"
+             f"<p style='color:{T.MUTED}'>Live progress and per-track results appear here once the tape moves.</p>"),
+    MAP: ("Reading the map", "<p>Red blocks failed every read so far; blue ones were recovered on a later read or by "
+          "combining damaged reads. Damage lined up across several tracks is usually physical, like the "
+          "brake-band zone near the start of the tape.</p>"
+          f"<p style='color:{T.MUTED}'>Hover any block for its read history; click a region to select it.</p>"),
+    PLAN: ("Planning the re-reads", "<p>Each damaged region gets a few extra passes within a wear budget, "
+           "alternating direction and, if the drive can, moving the head slightly off centre on later attempts."
+           "</p><p>Passes start from a run-up and carry on past the region, so the tape never stops or reverses on "
+           "a bad spot.</p>"),
+    REREAD: ("What happens next", "<ol style='margin-left:-20px'><li>The tape is wound to a run-up point before "
+             "a damaged region.</li><li>The region is read in one smooth pass, carrying on past it.</li><li>The tape "
+             "rests between passes, longer before reversing.</li></ol>"
+             f"<p style='color:{T.MUTED}'>Each attempt and the result for every damaged block appear here.</p>"),
+    EXPORT: ("Finishing", "<p>Write the recovery report into the project folder. The project keeps every capture, "
+             "so you can come back and re-read more later.</p>"),
+}
 
 
 def free_port():
@@ -43,11 +69,39 @@ def free_port():
     return p
 
 
-def para(text=""):
-    l = QLabel(text)
-    l.setWordWrap(True)
-    l.setTextFormat(Qt.RichText)
-    return l
+def fmt_eta(seconds):
+    if seconds is None:
+        return ""
+    m = seconds / 60
+    if m < 1:
+        return "under a minute"
+    if m < 90:
+        return f"about {m:.0f} min"
+    return f"about {m / 60:.1f} h"
+
+
+class FitStack(QWidget):
+    """Pages shown one at a time. Hidden pages take no space, so the step card is as tall as the page shown
+    (a QStackedWidget reserves the height of its tallest page)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.lay = QVBoxLayout(self)
+        self.lay.setContentsMargins(0, 0, 0, 0)
+        self.pages, self.index = [], -1
+
+    def addWidget(self, w):
+        self.pages.append(w)
+        self.lay.addWidget(w)
+        w.setVisible(len(self.pages) - 1 == self.index)
+
+    def setCurrentIndex(self, i):
+        self.index = i
+        for k, w in enumerate(self.pages):
+            w.setVisible(k == i)
+
+    def currentWidget(self):
+        return self.pages[self.index] if 0 <= self.index < len(self.pages) else None
 
 
 class MainWindow(QMainWindow):
@@ -55,183 +109,227 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.engine_proc = engine_proc
         self.busy = False
+        self.running = None
         self.summary = {}
         self.map_pending = False
         self.current = SETUP
         self.reached_plan = False
         self.exported = False
-        self.setWindowTitle("QIC tape recovery" + (" - SIMULATED DRIVE" if sim else ""))
-        self.resize(1400, 900)
+        self.moving = False
+        self.setWindowTitle("QIC tape recovery" + (" - simulated drive" if sim else ""))
+        self.resize(1440, 920)
+        self.setMinimumSize(1100, 720)
 
         self.conn = EngineConnection(port, self)
         self.conn.event.connect(self.on_event)
         self.conn.connected.connect(self.on_connected)
-        self.conn.disconnected.connect(lambda: self.status_lbl.setText(
-            "<span style='color:#E24B4A'>engine disconnected</span>"))
+        self.conn.disconnected.connect(lambda: self.set_conn(False))
 
-        # ---- top bar
-        top = QHBoxLayout()
-        top.addWidget(QLabel("<b>QIC tape recovery</b>" + ("  <span style='color:#BA7517'>simulated drive</span>"
-                                                            if sim else "")))
-        top.addStretch(1)
-        self.status_lbl = QLabel("connecting to engine...")
-        top.addWidget(self.status_lbl)
-        self.stop_btn = QPushButton("STOP TAPE")
-        self.stop_btn.setMinimumSize(150, 44)
-        self.stop_btn.setStyleSheet("QPushButton{background:#A32D2D;color:white;font-weight:bold;border-radius:6px}"
-                                    "QPushButton:pressed{background:#791F1F}")
-        self.stop_btn.clicked.connect(lambda: self.conn.call("stop"))
-        top.addWidget(self.stop_btn)
+        root = QWidget()
+        root.setObjectName("root")
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self.setCentralWidget(root)
 
-        # ---- left: wizard steps
-        self.steps = QListWidget()
-        self.steps.setMaximumWidth(220)
-        self.steps.setMinimumWidth(190)
-        f = self.steps.font()
-        f.setPointSizeF(f.pointSizeF() * 1.1)
-        self.steps.setFont(f)
-        self.steps.setSpacing(3)
-        for i, name in enumerate(STEPS):
-            self.steps.addItem(QListWidgetItem(f"{i + 1}  {name}"))
-        self.steps.itemClicked.connect(lambda it: self.go(self.steps.row(it)))
+        # ---- header
+        header = QFrame()
+        header.setObjectName("header")
+        hl = QHBoxLayout(header)
+        hl.setContentsMargins(20, 10, 20, 10)
+        hl.setSpacing(14)
+        logo = QLabel()
+        logo.setPixmap(T.svg_pixmap(T.LOGO_SVG, 22))
+        hl.addWidget(logo)
+        hl.addWidget(label("QIC tape recovery", "h1"))
+        self.cart_chip = label("", "chip")
+        self.cart_chip.hide()
+        hl.addWidget(self.cart_chip)
+        if sim:
+            hl.addWidget(label("Simulated drive", "chip-warn"))
+        hl.addStretch(1)
+        self.conn_lbl = label("", rich=True)
+        hl.addWidget(self.conn_lbl)
+        self.stop_btn = button("■  STOP TAPE", lambda: self.conn.call("stop"), name="stop")
+        hl.addWidget(self.stop_btn)
+        outer.addWidget(header)
 
-        # ---- centre: map on top; wizard page + activity panel below
+        # ---- stepper
+        self.stepper = Stepper(STEPS)
+        self.stepper.stepClicked.connect(self.go)
+        outer.addWidget(self.stepper)
+
+        # ---- body: map card | right column
+        body = QHBoxLayout()
+        body.setContentsMargins(20, 16, 20, 16)
+        body.setSpacing(16)
+        outer.addLayout(body, 1)
+
+        mapcard = Card(spacing=12)
+        mh = QHBoxLayout()
+        mh.setSpacing(16)
+        mh.addWidget(label("Tape map", "h3"))
+        mh.addWidget(label("rows = tracks, left to right = position along the tape", "muted"))
+        mh.addStretch(1)
+        self.stats_lbl = label("", rich=True)
+        mh.addWidget(self.stats_lbl)
+        mapcard.lay.addLayout(mh)
         self.map = TapeMap()
         self.map.regionSelected.connect(self.show_region)
+        self.map.regionCleared.connect(self.map_hint_hide)
         self.map.hoverBlocks.connect(self.on_hover_blocks)
+        mapcard.lay.addWidget(self.map, 1)
+        lg = QHBoxLayout()
+        sq = "<span style='color:{c}'>■</span>&nbsp;{t}"
+        legend = "&nbsp;&nbsp;&nbsp;&nbsp;".join(sq.format(c=c, t=t) for c, t in (
+            (T.GOOD, "good"), (T.RECOVERED, "recovered"), (T.BAD, "bad"), (T.TRACK, "not read yet")))
+        legend += (f"&nbsp;&nbsp;&nbsp;&nbsp;<span style='color:#4A505B'>┅</span>&nbsp;no data"
+                   f"&nbsp;&nbsp;&nbsp;&nbsp;<span style='color:{T.SELECT}'>▢</span>&nbsp;selected region")
+        lg.addWidget(label(f"<span style='color:{T.MUTED};font-size:12px'>{legend}</span>", rich=True))
+        lg.addStretch(1)
+        lg.addWidget(label("Hover a block for its read history · click a region to select it", "muted"))
+        mapcard.lay.addLayout(lg)
+        self.map_hint = label("", rich=True)
+        self.map_hint.setStyleSheet(f"background:{T.ROW};border-radius:8px;padding:8px 12px;color:{T.BODY};"
+                                    "font-size:13px")
+        self.map_hint.hide()
+        mapcard.lay.addWidget(self.map_hint)
+        body.addWidget(mapcard, 1)
+
+        rail = QWidget()
+        rl = QVBoxLayout(rail)
+        rl.setContentsMargins(0, 0, 4, 0)
+        rl.setSpacing(16)
+        rl.addWidget(self.build_step_card())
+        self.activity = ActivityPanel()
+        rl.addWidget(self.activity, 1)
+        self.manual = ManualPanel(self.conn, self.run_action)
+        self.manual_box = Collapsible("Manual tape control", "jog · retry", self.manual)
+        rl.addWidget(self.manual_box)
+        self.rail_lay = rl
+        scroll = QScrollArea()
+        self.rail_scroll = scroll
+        scroll.setWidget(rail)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setFixedWidth(440)
+        rail.setObjectName("rail")
+        scroll.viewport().setObjectName("railview")
+        body.addWidget(scroll)
+
+        # ---- log + footer
+        self.logbox = QPlainTextEdit()
+        self.logbox.setObjectName("log")
+        self.logbox.setReadOnly(True)
+        self.logbox.setMaximumBlockCount(5000)
+        self.logbox.setFixedHeight(190)
+        self.logbox.hide()
+        outer.addWidget(self.logbox)
+        footer = QFrame()
+        footer.setObjectName("footer")
+        fl = QHBoxLayout(footer)
+        fl.setContentsMargins(20, 6, 20, 6)
+        fl.setSpacing(14)
+        self.log_btn = button("▴  Log", self.toggle_log, name="small")
+        fl.addWidget(self.log_btn)
+        self.last_log = label("", rich=True)
+        self.last_log.setMinimumWidth(100)
+        fl.addWidget(self.last_log, 1)
+        self.project_lbl = label("", "muted")
+        fl.addWidget(self.project_lbl)
+        outer.addWidget(footer)
+
         self.hover_req = None
         self.hover_timer = QTimer(self)
         self.hover_timer.setSingleShot(True)
         self.hover_timer.setInterval(90)
         self.hover_timer.timeout.connect(self.fetch_hover)
-        self.pages = QStackedWidget()
-        for build in (self.page_setup, self.page_survey, self.page_map, self.page_plan, self.page_reread,
-                      self.page_export):
-            self.pages.addWidget(build())
-        wizard = QWidget()
-        wl = QVBoxLayout(wizard)
-        wl.setContentsMargins(4, 4, 4, 4)
-        self.step_title = QLabel()
-        ft = self.step_title.font()
-        ft.setPointSizeF(ft.pointSizeF() * 1.45)
-        ft.setBold(True)
-        self.step_title.setFont(ft)
-        wl.addWidget(self.step_title)
-        wl.addWidget(self.pages, 1)
-        nav = QHBoxLayout()
-        self.back_btn = QPushButton("← Back")
-        self.back_btn.setStyleSheet(PLAIN)
-        self.back_btn.clicked.connect(lambda: self.go(self.current - 1))
-        self.next_btn = QPushButton("Next →")
-        self.next_btn.clicked.connect(self.on_next)
-        nav.addWidget(self.back_btn)
-        nav.addStretch(1)
-        nav.addWidget(self.next_btn)
-        wl.addLayout(nav)
-
-        self.activity = ActivityPanel()
-        self.manual = ManualPanel(self.conn, self.run_action)
-        act_col = QWidget()
-        acl = QVBoxLayout(act_col)
-        acl.setContentsMargins(0, 0, 0, 0)
-        acl.addWidget(self.activity, 1)
-        acl.addWidget(self.manual)
-        lower = QSplitter(Qt.Horizontal)
-        lower.addWidget(wizard)
-        lower.addWidget(act_col)
-        lower.setSizes([560, 700])
-        centre = QSplitter(Qt.Vertical)
-        centre.addWidget(self.map)
-        centre.addWidget(lower)
-        centre.setSizes([420, 420])
-
-        # ---- right: details
-        right = QWidget()
-        rl = QVBoxLayout(right)
-        for title, attr in (("Cartridge", "cart_lbl"), ("Blocks", "counts_lbl"), ("Selected region", "region_lbl")):
-            rl.addWidget(QLabel(f"<b>{title}</b>"))
-            lbl = para("-")
-            setattr(self, attr, lbl)
-            rl.addWidget(lbl)
-            rl.addSpacing(8)
-        self.region_lbl.setText("Click a region outline on the map.")
-        rl.addStretch(1)
-        right.setMaximumWidth(260)
-
-        # ---- bottom: log
-        self.logbox = QPlainTextEdit()
-        self.logbox.setReadOnly(True)
-        self.logbox.setMaximumBlockCount(3000)
-        self.logbox.setFont(QFont("monospace", 9))
-
-        mid = QSplitter(Qt.Horizontal)
-        mid.addWidget(self.steps)
-        mid.addWidget(centre)
-        mid.addWidget(right)
-        mid.setStretchFactor(1, 1)
-        outer = QSplitter(Qt.Vertical)
-        outer.addWidget(mid)
-        outer.addWidget(self.logbox)
-        outer.setSizes([780, 110])
-
-        root = QWidget()
-        lay = QVBoxLayout(root)
-        lay.addLayout(top)
-        lay.addWidget(outer, 1)
-        self.setCentralWidget(root)
-
         self.map_timer = QTimer(self)
         self.map_timer.setInterval(700)
         self.map_timer.timeout.connect(lambda: self.busy and self.request_map())
         self.map_timer.start()
+        self.set_conn(False)
+        self.set_moving(False)
         self.update_wizard()
+        self.show_guide()
         self.conn.connect_to_engine()
 
-    # ------------------------------------------------------------------ pages
+    # ------------------------------------------------------------------ step card
+    def build_step_card(self):
+        card = Card(spacing=8)
+        self.step_eyebrow = label("", "eyebrow")
+        self.step_title = label("", "h2")
+        card.lay.addWidget(self.step_eyebrow)
+        card.lay.addWidget(self.step_title)
+        self.pages = FitStack()
+        for build in (self.page_setup, self.page_survey, self.page_map, self.page_plan, self.page_reread,
+                      self.page_export):
+            self.pages.addWidget(build())
+        card.lay.addWidget(self.pages)
+        self.pages.setCurrentIndex(SETUP)
+        self.prog = QWidget()
+        pl = QVBoxLayout(self.prog)
+        pl.setContentsMargins(0, 4, 0, 0)
+        pl.setSpacing(6)
+        row = QHBoxLayout()
+        self.prog_lbl = label("", "muted")
+        self.eta_lbl = label("", "muted")
+        row.addWidget(self.prog_lbl)
+        row.addStretch(1)
+        row.addWidget(self.eta_lbl)
+        pl.addLayout(row)
+        self.prog_bar = QProgressBar()
+        self.prog_bar.setTextVisible(False)
+        pl.addWidget(self.prog_bar)
+        self.prog.hide()
+        card.lay.addWidget(self.prog)
+        card.lay.addSpacing(6)
+        nav = QHBoxLayout()
+        self.back_btn = button("←  Back", lambda: self.go(self.current - 1))
+        self.next_btn = button("Next  →", self.on_next)
+        nav.addWidget(self.back_btn)
+        nav.addStretch(1)
+        nav.addWidget(self.next_btn)
+        card.lay.addLayout(nav)
+        card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        self.pages.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        return card
+
     def _page(self, intro, *items):
         w = QWidget()
         l = QVBoxLayout(w)
         l.setContentsMargins(0, 0, 0, 0)
-        l.addWidget(para(intro))
+        l.setSpacing(12)
+        l.addWidget(label(intro, "body", wrap=True, rich=True))
         for x in items:
-            (l.addWidget if isinstance(x, QWidget) else l.addLayout)(x)
-        l.addStretch(1)
+            l.addWidget(x) if isinstance(x, QWidget) else l.addLayout(x)
         return w
 
     def _action(self, text, slot):
-        b = QPushButton(text)
-        b.setStyleSheet(PRIMARY)
-        b.setMinimumHeight(36)
-        b.clicked.connect(slot)
-        row = QHBoxLayout()
-        row.addWidget(b)
-        row.addStretch(1)
-        return b, row
+        b = button(text, slot, kind="primary")
+        b.setProperty("big", True)
+        return b
 
     def page_setup(self):
-        self.wp_check = QCheckBox("The cartridge's write-protect switch is set to SAFE")
-        self.setup_btn, row = self._action("Open drive and prime", self.do_setup)
-        self.setup_result = para()
-        return self._page("Insert the cartridge with its write-protect switch set to <b>SAFE</b>. Setup opens the "
-                          "drive, identifies the cartridge and does the one-block prime read that sets the read "
-                          "speed and read channel. Nothing else moves the tape until you start the survey.",
-                          self.wp_check, row, self.setup_result)
+        self.wp_check = QCheckBox("The write-protect switch is set to SAFE")
+        self.setup_btn = self._action("Open drive and prime", self.do_setup)
+        self.setup_result = label("", "body", wrap=True, rich=True)
+        return self._page("Setup opens the drive, identifies the cartridge and does the one-block prime read that "
+                          "sets the read speed and read channel.", self.wp_check, self.setup_btn, self.setup_result)
 
     def page_survey(self):
-        self.survey_btn, row = self._action("Start survey pass", lambda: self.run_action("survey"))
-        self.survey_result = para()
-        return self._page("One continuous pass along each track in its own direction, with the flux capture "
-                          "running the whole time. The drive's own retries are never used, so there is no "
-                          "back-and-forth over bad spots. The survey ends at the first track with no data.<br><br>"
-                          "STOP halts the tape at once; pressing the button again resumes with the next unfinished "
-                          "track.", row, self.survey_result)
+        self.survey_checks = label("", "body", rich=True)
+        self.survey_btn = self._action("Start survey pass", lambda: self.action_or_pause("survey"))
+        self.survey_eta = label("", "muted", wrap=True)
+        self.survey_eta.setAlignment(Qt.AlignHCenter)
+        self.survey_result = label("", "body", wrap=True, rich=True)
+        return self._page("One continuous pass along each track, with the capture running the whole time. No drive "
+                          "retries, no back-and-forth over bad spots.", self.survey_checks, self.survey_btn,
+                          self.survey_eta, self.survey_result)
 
     def page_map(self):
-        self.map_text = para("Run the survey first.")
-        return self._page("Red blocks failed every read so far. Blue blocks were recovered, either on a later "
-                          "read or by combining several damaged reads. Damage at the same position on several "
-                          "tracks usually means physical damage, such as the brake-band zone near the start of "
-                          "the tape. Click a region outline for its details.", self.map_text)
+        self.map_text = label("Run the survey first.", "body", wrap=True, rich=True)
+        return self._page("Check the damage the survey found before planning re-reads.", self.map_text)
 
     def page_plan(self):
         self.budget = QSpinBox()
@@ -246,39 +344,30 @@ class MainWindow(QMainWindow):
         self.rev_rest.setValue(30)
         self.rev_rest.setSuffix(" s")
         form = QFormLayout()
-        form.addRow("Extra passes per region (wear budget)", self.budget)
-        form.addRow("Rest between motions", self.rest)
-        form.addRow("Rest before reversing", self.rev_rest)
-        self.vary_off = QCheckBox("Vary the head position on later attempts (centre, +1, -1, +2, -2 steps)")
+        form.setHorizontalSpacing(16)
+        form.setVerticalSpacing(8)
+        form.addRow(label("Extra passes per region", "body"), self.budget)
+        form.addRow(label("Rest between motions", "body"), self.rest)
+        form.addRow(label("Rest before reversing", "body"), self.rev_rest)
+        self.vary_off = QCheckBox("Vary the head position on later attempts")
         self.vary_off.setChecked(True)
-        self.vary_note = QLabel("")
-        self.vary_note.setWordWrap(True)
-        form.addRow(self.vary_off)
-        form.addRow(self.vary_note)
-        box = QGroupBox("How gentle")
-        box.setLayout(form)
-        self.plan_btn, row = self._action("Make plan", self.do_plan)
-        self.plan_text = para()
-        return self._page("Each damaged region gets a few extra passes, alternating direction and, if the drive "
-                          "can, moving the head slightly off the track centre on later attempts. Every pass "
-                          "starts from a run-up before the region and carries on past it, so the tape is never "
-                          "stopped or reversed on a bad spot, and never turned around near either end of the reel.",
-                          box, row, self.plan_text)
+        self.vary_note = label("", "muted", wrap=True)
+        self.plan_btn = self._action("Make plan", self.do_plan)
+        self.plan_text = label("", "body", wrap=True, rich=True)
+        return self._page("Choose how gentle the re-reads should be.", form, self.vary_off, self.vary_note,
+                          self.plan_btn, self.plan_text)
 
     def page_reread(self):
-        self.reread_btn, row = self._action("Run plan", lambda: self.run_action("run_plan"))
-        self.reread_lbl = para()
-        return self._page("The engine works through the plan, resting between motions. The activity panel shows "
-                          "each attempt and, as soon as its capture is decoded, the result for every damaged "
-                          "block. A region is skipped once all its blocks are recovered or its wear budget is "
-                          "used. STOP is always safe; Run plan resumes where it left off.", row, self.reread_lbl)
+        self.reread_btn = self._action("Run plan", lambda: self.action_or_pause("run_plan"))
+        self.reread_lbl = label("", "body", wrap=True, rich=True)
+        return self._page("Each damaged region gets a few extra passes with rests in between, never stopping or "
+                          "reversing on a bad spot.", self.reread_btn, self.reread_lbl)
 
     def page_export(self):
-        self.export_btn, row = self._action("Write report", lambda: self.run_action("export"))
-        self.export_lbl = para()
+        self.export_btn = self._action("Write report", lambda: self.run_action("export"))
+        self.export_lbl = label("", "body", wrap=True, rich=True)
         return self._page("Writes the recovery report into the project folder. Writing the .tap image from the "
-                          "real captures uses the qicflux decoder (see docs/RECOVERY_APP.md).",
-                          row, self.export_lbl)
+                          "real captures uses the qicflux decoder.", self.export_btn, self.export_lbl)
 
     # ------------------------------------------------------------------ wizard state
     def done(self, i):
@@ -297,17 +386,25 @@ class MainWindow(QMainWindow):
             i += 1
         return i
 
+    def allowed(self):
+        a = max(self.furthest(), self.current)
+        if self.current == MAP and self.done(SURVEY):
+            a = max(a, PLAN)
+        return a
+
     def go(self, i):
-        allowed = max(self.furthest(), self.current, MAP if self.done(SURVEY) else 0)
-        if self.current == MAP and i == PLAN and self.done(SURVEY):
-            allowed = PLAN
-        if self.busy or i < 0 or i > allowed:
+        if self.busy or i < 0 or i > self.allowed() or i == self.current:
             self.update_wizard()
             return
         self.current = i
         if i >= PLAN:
             self.reached_plan = True
         self.update_wizard()
+        self.show_guide()
+
+    def show_guide(self):
+        title, text = GUIDE[self.current]
+        self.activity.show_ready(title, "", text)
 
     def on_next(self):
         if self.current == REREAD and not self.done(REREAD):
@@ -316,34 +413,75 @@ class MainWindow(QMainWindow):
                 return
             self.current = EXPORT
             self.update_wizard()
+            self.show_guide()
             return
         self.go(self.current + 1)
 
     def update_wizard(self):
-        far = max(self.furthest(), self.current)
-        for i in range(len(STEPS)):
-            it = self.steps.item(i)
-            mark = "▶" if i == self.current else "✓" if self.done(i) else "  "
-            it.setText(f"{mark}  {i + 1}  {STEPS[i]}")
-            enabled = i == self.current or (i <= far and not self.busy)
-            it.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled if enabled else Qt.NoItemFlags)
-            fnt = it.font()
-            fnt.setBold(i == self.current)
-            it.setFont(fnt)
-        self.steps.setCurrentRow(self.current)
+        far = self.allowed()
+        for i, pill in enumerate(self.stepper.pills):
+            pill.set_state("current" if i == self.current else "done" if self.done(i) else "todo")
+            pill.setEnabled(not self.busy and i <= far)
         self.pages.setCurrentIndex(self.current)
-        self.step_title.setText(f"Step {self.current + 1} of {len(STEPS)}: {STEPS[self.current]}")
-        self.back_btn.setEnabled(self.current > 0 and not self.busy)
-        self.next_btn.setVisible(self.current != EXPORT)
+        self.step_eyebrow.setText(f"STEP {self.current + 1} OF {len(STEPS)}")
+        self.step_title.setText(TITLES[self.current])
         ready = self.done(self.current) or (self.current == MAP and self.done(SURVEY))
         skip = self.current == REREAD and not ready and self.summary.get("plan_total", 0) > 0
-        self.next_btn.setText("Skip remaining re-reads →" if skip else "Next →")
+        self.back_btn.setEnabled(self.current > 0 and not self.busy)
+        self.next_btn.setVisible(self.current != EXPORT)
+        self.next_btn.setText("Skip remaining  →" if skip else "Next  →")
         self.next_btn.setEnabled(not self.busy and bool(ready or skip))
-        self.next_btn.setStyleSheet(PRIMARY if ready else PLAIN)
-        for b in (self.setup_btn, self.survey_btn, self.plan_btn, self.reread_btn, self.export_btn):
+        set_kind(self.next_btn, "primary" if ready and not self.busy else None)
+        actions = (self.setup_btn, self.survey_btn, self.plan_btn, self.reread_btn, self.export_btn)
+        for b in actions:
             b.setEnabled(not self.busy)
-        self.survey_btn.setText("Continue survey" if self.summary.get("tracks_done") and
-                                not self.summary.get("survey_complete") else "Start survey pass")
+            set_kind(b, None if ready else "primary")
+        s = self.summary
+        # survey / re-read buttons double as "Pause after this pass" while they run
+        if self.busy and self.running in ("survey", "run_plan", "retry"):
+            for b in (self.survey_btn, self.reread_btn):
+                b.setEnabled(True)
+                b.setText("Pause after this pass")
+                set_kind(b, None)
+        else:
+            self.survey_btn.setText("Continue survey" if s.get("tracks_done") and not s.get("survey_complete")
+                                    else "Start survey pass")
+            self.reread_btn.setText("Continue re-reads" if 0 < s.get("plan_pending", 0) < s.get("plan_total", 0)
+                                    else "Run plan")
+        have = bool(s.get("has_cartridge"))
+        mark = (lambda ok: f"<span style='color:{T.GOOD_FG}'>✓</span>" if ok else
+                f"<span style='color:{T.FAINT}'>○</span>")
+        self.survey_checks.setText("<table cellspacing=4>" + "".join(
+            f"<tr><td>{mark(have)}&nbsp;&nbsp;</td><td>{t}</td></tr>" for t in (
+                "Cartridge write-protected (SAFE)", "Drive primed: read speed and channel set",
+                "Flux capture ready")) + "</table>")
+        eta = (s.get("eta") or {})
+        scale = float((s.get("capabilities") or {}).get("time_scale", 1) or 1)
+        if eta.get("survey_s") and not s.get("survey_complete"):
+            self.survey_eta.setText(f"Up to {fmt_eta(eta['survey_s'] / scale)}, with rests between tracks" +
+                                    (f" (simulator running {scale:g}× faster)" if scale != 1 else ""))
+        else:
+            self.survey_eta.setText("")
+        self.manual.update_state(summary=s, busy=self.busy)
+        locked = bool(s.get("slip_lock"))
+        self.manual_box.set_alert(locked)
+        # during a slip safety stop the manual controls move up under the step card, and automatic reading
+        # buttons are disabled (the engine would refuse them anyway)
+        want = 1 if locked else 2
+        if self.rail_lay.indexOf(self.manual_box) != want:
+            self.rail_lay.removeWidget(self.manual_box)
+            self.rail_lay.insertWidget(want, self.manual_box)
+        if locked:
+            self.manual_box.set_open(True)
+            for b in (self.survey_btn, self.reread_btn):
+                b.setEnabled(False)
+                b.setToolTip("Locked by the tape-slip safety stop: take up the slack, then Retry")
+            QTimer.singleShot(0, lambda: self.rail_scroll.ensureWidgetVisible(self.manual_box))
+        else:
+            for b in (self.survey_btn, self.reread_btn):
+                b.setToolTip("")
+            if s.get("interrupted") and not self.busy:
+                self.manual_box.set_open(True)
 
     # ------------------------------------------------------------------ actions
     def do_setup(self):
@@ -357,57 +495,90 @@ class MainWindow(QMainWindow):
                        wear_budget=self.budget.value(), vary_head_offset=self.vary_off.isChecked())
         self.run_action("make_plan", budget=self.budget.value())
 
+    def action_or_pause(self, cmd):
+        if self.busy and self.running in ("survey", "run_plan", "retry"):
+            self.conn.call("pause")
+            for b in (self.survey_btn, self.reread_btn):
+                b.setText("Pausing after this pass...")
+                b.setEnabled(False)
+            return
+        self.run_action(cmd)
+
     def run_action(self, cmd, **args):
         if self.busy:
             return
         self.busy = True
+        self.running = cmd
         self.update_wizard()
-        self.manual.update_state(busy=True)
         self.conn.call(cmd, callback=lambda ev, cmd=cmd: self.on_action_done(cmd, ev), **args)
 
     def on_action_done(self, cmd, ev):
         self.busy = False
-        self.manual.update_state(busy=False)
+        self.running = None
+        self.prog.hide()
         ok = ev.get("ok")
-        if ok and cmd == "retry":
-            cmd = "survey" if self.current <= SURVEY else "run_plan"
         if not ok and ev.get("error") != "stopped":
             QMessageBox.warning(self, cmd, ev.get("error", "?"))
+        if ok and cmd == "retry":
+            cmd = "survey" if self.current <= SURVEY else "run_plan"
         res = ev.get("result") or {}
         if ok and cmd == "setup":
             self.show_cartridge(res["cartridge"])
-            self.setup_result.setText("✓ Drive ready and cartridge identified. Click <b>Next</b>.")
+            self.setup_result.setText(f"<span style='color:{T.OK_FG}'>✓</span> Drive ready and cartridge "
+                                      "identified.")
         elif ok and cmd == "survey":
             b = res.get("blocks", {})
             self.survey_result.setText(
-                f"✓ Survey finished: {b.get('good', 0):,} good, {b.get('recovered', 0):,} recovered, "
-                f"<b>{b.get('bad', 0):,} bad</b> blocks in {res.get('regions', 0)} damaged regions. "
-                "Click <b>Next</b> to review the map." if res.get("survey_complete") else "Survey paused.")
+                f"<span style='color:{T.OK_FG}'>✓</span> Survey finished: {b.get('good', 0):,} good, "
+                f"{b.get('recovered', 0):,} recovered, <b>{b.get('bad', 0):,} bad</b> in {res.get('regions', 0)} "
+                "damaged regions." if res.get("survey_complete") else "Survey paused.")
         elif ok and cmd == "make_plan":
             regions = len({s["region"] for s in res})
             offs = sorted({s.get("offset", 0) for s in res})
-            self.plan_text.setText(f"✓ <b>{len(res)}</b> re-read passes over <b>{regions}</b> regions" +
-                                   (f", head offsets {', '.join(f'{o:+d}' for o in offs)}" if len(offs) > 1 else "")
-                                   + ". Click <b>Next</b> to run them." if res else "✓ Nothing to re-read.")
+            self.plan_text.setText(
+                f"<span style='color:{T.OK_FG}'>✓</span> {len(res)} re-read passes over {regions} regions" +
+                (f", head offsets {', '.join(f'{o:+d}' if o else '0' for o in offs)}" if len(offs) > 1 else "") + "."
+                if res else f"<span style='color:{T.OK_FG}'>✓</span> Nothing to re-read.")
         elif ok and cmd == "run_plan":
             b = res.get("blocks", {})
-            self.reread_lbl.setText(f"✓ Recovered {b.get('recovered', 0):,} blocks; still bad: "
-                                    f"<b>{b.get('bad', 0):,}</b>." + (" Click <b>Next</b> to export."
-                                                                       if not res.get("plan_pending") else ""))
+            self.reread_lbl.setText(
+                (f"<span style='color:{T.OK_FG}'>✓</span> " if not res.get("plan_pending") else "Paused. ") +
+                f"{b.get('recovered', 0):,} blocks recovered; <b>{b.get('bad', 0):,}</b> still bad.")
         elif ok and cmd == "export":
             self.exported = True
-            self.export_lbl.setText(f"✓ Report written: <code>{html.escape(res['report'])}</code>")
+            self.export_lbl.setText(f"<span style='color:{T.OK_FG}'>✓</span> Report written: "
+                                    f"<code>{html.escape(res['report'])}</code>")
         if "blocks" in res:
             self.update_summary(res)
         self.conn.call("status", callback=self.on_status)
         self.request_map()
 
     # ------------------------------------------------------------------ engine events
+    def set_conn(self, ok):
+        dot = T.GOOD_FG if ok else T.BAD
+        text = ("Engine connected · tape " + ("moving" if self.moving else "stopped")) if ok else \
+            "Engine disconnected"
+        self.conn_lbl.setText(f"<span style='color:{dot}'>●</span>&nbsp;<span style='color:{T.MUTED};"
+                              f"font-size:12px'>{text}</span>")
+        self.connected = ok
+
+    def set_moving(self, on):
+        self.moving = on
+        if self.stop_btn.property("moving") != on:
+            self.stop_btn.setProperty("moving", on)
+            T.repolish(self.stop_btn)
+        self.set_conn(getattr(self, "connected", False))
+
     def on_connected(self):
-        self.status_lbl.setText("engine connected")
+        self.set_conn(True)
         self.conn.call("status", callback=lambda ev: self.on_status(ev, first=True))
-        self.conn.call("activity", callback=lambda ev: ev.get("result") and self.activity.on_activity(ev["result"]))
+        self.conn.call("activity", callback=self.on_first_activity)
         self.request_map()
+
+    def on_first_activity(self, ev):
+        a = ev.get("result") or {}
+        if a.get("phase") not in (None, "idle"):
+            self.activity.on_activity(a)
 
     def on_status(self, ev, first=False):
         r = ev.get("result", {})
@@ -423,6 +594,7 @@ class MainWindow(QMainWindow):
             if self.summary.get("plan_total"):
                 self.reached_plan = True
             self.current = self.furthest()
+            self.show_guide()
         self.update_wizard()
 
     def request_map(self):
@@ -441,45 +613,65 @@ class MainWindow(QMainWindow):
         self.update_summary(data["summary"])
         regions = data["regions"]
         if regions:
-            worst = sorted(regions, key=lambda r: -r["unrecovered"])[:8]
-            rows = "".join(f"<tr><td>{r['id']}</td><td>{r['track']}</td><td>{r['first_addr']:,}-"
-                           f"{r['last_addr']:,}</td><td>{r['unrecovered']}/{r['blocks']}</td><td>{r.get('wear', 0)}</td>"
-                           "</tr>" for r in worst)
-            self.map_text.setText(f"<b>{len(regions)}</b> damaged regions. Worst first:<table cellspacing=6>"
-                                  "<tr><th align=left>Region</th><th align=left>Track</th><th align=left>Blocks</th>"
-                                  "<th align=left>Bad</th><th align=left>Passed over</th></tr>" + rows + "</table>")
+            worst = sorted(regions, key=lambda r: -r["unrecovered"])[:6]
+            rows = "".join(f"<tr><td>{r['id']}</td><td>{r['track']}</td><td>{r['first_addr']:,}–"
+                           f"{r['last_addr']:,}</td><td>{r['unrecovered']}/{r['blocks']}</td></tr>" for r in worst)
+            th = f"<th align=left style='color:{T.MUTED};font-weight:500'>"
+            self.map_text.setText(f"<b>{len(regions)}</b> damaged regions, "
+                                  f"<b>{self.summary.get('unrecovered', 0):,}</b> blocks still bad. Worst first:"
+                                  f"<table cellspacing=6>{th}Region</th>{th}Track</th>{th}Blocks</th>{th}Bad</th>"
+                                  + rows + "</table>")
         elif self.summary.get("survey_complete"):
-            self.map_text.setText("✓ No damaged blocks - nothing to re-read.")
+            self.map_text.setText(f"<span style='color:{T.OK_FG}'>✓</span> No damaged blocks: nothing to re-read.")
 
     def show_cartridge(self, c):
-        self.cart_lbl.setText(f"{c['format']}<br>{c['tracks']} tracks<br>"
-                              f"{c['blocks_per_track']:,} blocks per track (max)")
+        self.cart_chip.setText(f"{c['format']} · {c['tracks']} tracks · {c['blocks_per_track']:,} blocks/track")
+        self.cart_chip.show()
 
     def update_summary(self, s):
         if not s:
             return
         self.summary = s
         b = s.get("blocks", {})
-        total = sum(v for k, v in b.items() if k != "blank")
-        self.counts_lbl.setText(
-            f"<span style='color:#97C459'>■</span> good {b.get('good', 0):,}<br>"
-            f"<span style='color:#378ADD'>■</span> recovered {b.get('recovered', 0):,}<br>"
-            f"<span style='color:#E24B4A'>■</span> bad {b.get('bad', 0):,}<br>"
-            f"total read {total:,}<br>passes {s.get('passes', 0)}")
+        mono = f"font-family:{T.MONO_CSS};font-size:13px"
+        self.stats_lbl.setText(
+            f"<span style='{mono}'><span style='color:{T.GOOD_FG}'>■</span> {b.get('good', 0):,} good&nbsp;&nbsp;"
+            f"&nbsp;<span style='color:{T.RECOVERED}'>■</span> {b.get('recovered', 0):,} recovered&nbsp;&nbsp;"
+            f"&nbsp;<span style='color:{T.BAD}'>■</span> {b.get('bad', 0):,} bad&nbsp;&nbsp;&nbsp;"
+            f"<span style='color:{T.MUTED}'>{s.get('passes', 0)} passes</span></span>")
+        if s.get("project"):
+            self.project_lbl.setText("Project: " + s["project"].replace(os.path.expanduser("~"), "~"))
         caps = s.get("capabilities") or {}
         n = int(caps.get("head_offset_steps", 0))
         self.vary_off.setEnabled(n > 0)
-        self.vary_note.setText(f"This drive can offset the head up to ±{n} steps." if n else
-                               "Head offset is not available on this drive yet, so attempts vary only direction.")
-        self.manual.update_state(summary=s)
+        self.vary_note.setText(f"Centre first, then up to ±{n} steps either side." if n else
+                               "Head offset isn't available on this drive yet, so attempts vary only direction.")
         if not self.busy:
             self.update_wizard()
+        else:
+            self.manual.update_state(summary=s)
+
+    def update_progress(self, ev):
+        if not ev.get("total") or ev["phase"] not in ("survey", "reread"):
+            return
+        self.prog.show()
+        self.prog_bar.setMaximum(ev["total"])
+        self.prog_bar.setValue(ev.get("done") or 0)
+        self.prog_lbl.setText(f"Plan step {ev['done']} of {ev['total']}" if ev["phase"] == "reread" else
+                              f"{ev['done']} of up to {ev['total']} tracks surveyed")
+        eta = (self.summary.get("eta") or {}).get("plan_s" if ev["phase"] == "reread" else "survey_s")
+        scale = float((self.summary.get("capabilities") or {}).get("time_scale", 1) or 1)
+        self.eta_lbl.setText(f"{fmt_eta(eta / scale)} left" if eta else "")
+
+    def map_hint_hide(self):
+        self.map_hint.hide()
 
     def show_region(self, r):
-        self.region_lbl.setText(f"Region {r['id']}, track {r['track']}<br>blocks {r['first_addr']:,}-"
-                                f"{r['last_addr']:,} ({r['blocks']})<br>still bad: <b>{r['unrecovered']}</b><br>"
-                                f"re-read attempts: {r['passes']} of {r['budget']}<br>"
-                                f"tape has passed over it {r.get('wear', 0)} times")
+        self.map_hint.setText(f"<span style='color:{T.SELECT}'>▢</span>&nbsp; <b>Region {r['id']}</b> · track "
+                              f"{r['track']} · blocks {r['first_addr']:,}–{r['last_addr']:,} · "
+                              f"<b>{r['unrecovered']}</b> of {r['blocks']} still bad · re-read attempts "
+                              f"{r['passes']} of {r['budget']} · tape passed over it {r.get('wear', 0)}×")
+        self.map_hint.show()
 
     def on_event(self, ev):
         e = ev.get("event")
@@ -487,19 +679,20 @@ class MainWindow(QMainWindow):
             self.log(ev["msg"], ev.get("level", "info"))
         elif e == "activity":
             self.activity.on_activity(ev)
+            self.update_progress(ev)
         elif e == "head":
             self.map.set_head(ev["track"], ev["pos"], ev.get("direction"))
             self.activity.on_head(ev)
             self.manual.set_position(ev["pos"])
+            self.set_moving(ev.get("direction") is not None)
         elif e == "detail":
             self.activity.on_detail(ev["text"])
         elif e == "rest":
             self.activity.on_rest(ev)
         elif e == "results":
             self.activity.on_results(ev["items"])
-        elif e == "state":
-            act = ev.get("action")
-            self.status_lbl.setText(ev["state"] + (f": {act}" if act else ""))
+        elif e == "motion":
+            self.set_moving(ev.get("what") in ("start", "jog"))
         elif e in ("pass", "map", "idle"):
             if "summary" in ev:
                 self.update_summary(ev["summary"])
@@ -523,49 +716,64 @@ class MainWindow(QMainWindow):
         i = ev["result"]
         a0, a1 = i["range"]
         state = i["state"]
-        col = {"good": "#97C459", "recovered": "#378ADD", "bad": "#E24B4A"}.get(state, "#B4B2A9")
-        lines = [f"<b>Track {i['track']} · block {i['addr']:,}</b>"]
+        pill = {"good": ("#22361E", T.OK_FG), "recovered": ("#1E2F4D", "#9BC2FF"),
+                "bad": ("#4A2420", T.BAD_FG)}.get(state, ("#262A32", T.BODY))
+        lines = [f"<b style='font-size:13px'>Track {i['track']} · block {i['addr']:,}</b>"]
         if a1 > a0:
             rc = i["range_counts"]
-            lines.append(f"<small>this pixel covers blocks {a0:,}-{a1:,}: " +
-                         ", ".join(f"{v} {k}" for k, v in rc.items()) + " (showing the worst)</small>")
+            lines.append(f"<span style='color:{T.MUTED};font-size:11px'>this pixel covers blocks {a0:,}–{a1:,}: " +
+                         ", ".join(f"{v} {k}" for k, v in rc.items()) + " (showing the worst)</span>")
         how = {"multipass": "combined damaged reads", "dpll-retry": "tracking-PLL retry",
                "flux": "clean read"}.get(i.get("src"), i.get("src") or "")
-        st = f"<span style='color:{col}'><b>{state.upper()}</b></span>"
+        st = (f"<span style='background:{pill[0]};color:{pill[1]};font-weight:600'>&nbsp;{state.capitalize()}"
+              "&nbsp;</span>")
         if state == "bad":
-            st += f" - {i['missing']} of {i['total']} bytes still failing"
+            st += f"&nbsp; {i['missing']} of {i['total']} bytes still failing"
         elif state == "recovered":
-            st += f" ({how})"
+            st += f"&nbsp; {how}"
         lines.append(st)
         r = self.map.region_for(i["track"], i["addr"])
         if r:
-            lines.append(f"Region {r['id']}: {r['unrecovered']} of {r['blocks']} still bad, re-read attempts "
-                         f"{r['passes']} of {r['budget']}, passed over {r.get('wear', 0)} times")
+            lines.append(f"<span style='color:{T.MUTED}'>Region {r['id']}: {r['unrecovered']} of {r['blocks']} "
+                         f"still bad · attempts {r['passes']} of {r['budget']} · passed over {r.get('wear', 0)}×"
+                         "</span>")
         reads = i["reads"]
         if reads:
             rows = []
             for rd in reads[-10:]:
-                res = ("<span style='color:#639922'>✔ ok</span>" + (f" ({rd['source']})" if rd["source"] != "flux"
+                res = (f"<span style='color:{T.OK_FG}'>ok</span>" + (f" ({rd['source']})" if rd["source"] != "flux"
                                                                      else "") if rd["ok"] else
-                       f"<span style='color:#E24B4A'>✖ {rd['bad']} bytes bad</span>")
-                off = f"{rd['offset']:+d}" if rd["offset"] else ""
-                rows.append(f"<tr><td>pass {rd['pass']}</td><td>{rd['kind']}</td><td>{rd['direction']}</td>"
-                            f"<td>{off}</td><td>{res}</td></tr>")
-            more = f"<br><small>... {len(reads) - 10} earlier reads not shown</small>" if len(reads) > 10 else ""
-            lines.append(f"Read {len(reads)} time{'s' if len(reads) != 1 else ''} "
-                         f"({sum(1 for r in reads if not r['ok'])} failed):"
-                         "<table cellspacing=4><tr><th align=left>Pass</th><th align=left>Kind</th>"
-                         "<th align=left>Direction</th><th align=left>Offset</th><th align=left>Result</th></tr>"
+                       f"<span style='color:{T.BAD_FG}'>{rd['bad']} bad</span>")
+                off = f"{rd['offset']:+d}" if rd["offset"] else "0"
+                kind = {"reread": "re-read"}.get(rd["kind"], rd["kind"])
+                d = {"forward": "fwd", "reverse": "rev"}.get(rd["direction"], rd["direction"])
+                rows.append(f"<tr><td>{rd['pass']}</td><td>{kind}</td><td>{d}</td><td>{off}</td><td>{res}</td></tr>")
+            th = f"<th align=left style='color:{T.MUTED};font-weight:400'>"
+            more = (f"<br><span style='color:{T.MUTED}'>… {len(reads) - 10} earlier reads not shown</span>"
+                    if len(reads) > 10 else "")
+            lines.append(f"<table cellspacing=3 style=\"font-family:{T.MONO_CSS};font-size:11px\">"
+                         f"<tr>{th}pass</th>{th}kind</th>{th}dir</th>{th}off</th>{th}result</th></tr>"
                          + "".join(rows) + "</table>" + more)
         else:
-            lines.append("Not read yet")
-        QToolTip.showText(key[3], "<br>".join(lines), self.map)
+            lines.append(f"<span style='color:{T.MUTED}'>Not read yet</span>")
+        text = "<br>".join(lines)
+        QToolTip.showText(key[3], text.replace("<br><table", "<table"), self.map)
+
+    # ------------------------------------------------------------------ log
+    def toggle_log(self):
+        on = not self.logbox.isVisible()
+        self.logbox.setVisible(on)
+        self.log_btn.setText(("▾" if on else "▴") + "  Log")
 
     def log(self, msg, level="info"):
-        color = {"error": "#E24B4A", "warn": "#EF9F27"}.get(level, self.palette().text().color().name())
-        self.logbox.appendHtml(f"<span style='color:{color}'>{time.strftime('%H:%M:%S')}  "
-                               f"{html.escape(msg)}</span>")
+        color = {"error": T.BAD_FG, "warn": "#EF9F27"}.get(level, T.BODY)
+        stamp = time.strftime("%H:%M:%S")
+        self.logbox.appendHtml(f"<span style='color:{color}'>{stamp}  {html.escape(msg)}</span>")
         self.logbox.moveCursor(QTextCursor.End)
+        short = msg if len(msg) < 150 else msg[:147] + "..."
+        col = color if level != "info" else T.MUTED
+        self.last_log.setText(f"<span style=\"font-family:{T.MONO_CSS};font-size:12px;color:{col}\">{stamp}&nbsp;&nbsp;"
+                              f"{html.escape(short)}</span>")
 
     def closeEvent(self, ev):
         if self.busy and QMessageBox.question(self, "Quit", "The engine is working. Stop the tape and quit?") \
@@ -596,10 +804,13 @@ def main(argv=None):
     ap.add_argument("--blocks-per-track", default="6000")
     ap.add_argument("--sim-slip-after", metavar="N", help="simulator: tape goes slack after N motions")
     ap.add_argument("--sim-write-offset", metavar="STEPS", help="simulator: tape written STEPS off track centre")
+    ap.add_argument("--sim-dropout", metavar="RATE", help="simulator: analyzer dropout rate (0 = never)")
     ap.add_argument("--screenshot", help=argparse.SUPPRESS)
     a, qt_args = ap.parse_known_args(argv)
 
     app = QApplication([sys.argv[0]] + qt_args)
+    app.setApplicationName("QIC tape recovery")
+    T.apply(app)
     proc = None
     if a.connect:
         port = a.connect
@@ -612,6 +823,8 @@ def main(argv=None):
             cmd += ["--slip-after", a.sim_slip_after]
         if a.sim and a.sim_write_offset:
             cmd += ["--write-offset", a.sim_write_offset]
+        if a.sim and a.sim_dropout is not None:
+            cmd += ["--dropout", a.sim_dropout]
         proc = subprocess.Popen(cmd, cwd=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
     w = MainWindow(port, proc, sim=not a.real)
     w.show()

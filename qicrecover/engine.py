@@ -32,6 +32,15 @@ class Interlock(Exception):
     pass
 
 
+class Paused(Stopped):
+    """Soft stop: taken only between passes, never with the tape moving."""
+
+
+# Read speed 90 in/s; the position counter is about 0.155 in per count (from ~2.68 counts per block).
+# Used only for time estimates.
+COUNTS_PER_S = 90 / 0.155
+
+
 @dataclass
 class Settings:
     min_rest_s: float = 20.0          # rest between motions
@@ -80,6 +89,7 @@ class Engine:
         self.state = "new"
         self.action = None
         self.stop_flag = threading.Event()
+        self.pause_flag = threading.Event()
         self.lock = threading.RLock()
         self.blocks_lock = threading.Lock()
         self.db = sqlite3.connect(os.path.join(project_dir, "blocks.sqlite"), check_same_thread=False)
@@ -202,6 +212,14 @@ class Engine:
         if self.stop_flag.is_set():
             raise Stopped()
 
+    def request_pause(self):
+        """Finish the current pass, then stop before the next one (gentler than STOP)."""
+        self.pause_flag.set()
+
+    def _check_pause(self):
+        if self.pause_flag.is_set():
+            raise Paused()
+
     # ------------------------------------------------------------------ block merging
     def _merge(self, track, addr, ok, bad, src):
         with self.blocks_lock:
@@ -262,12 +280,14 @@ class Engine:
         self._need_cart()
         self._check_slip_lock()
         self.stop_flag.clear()
+        self.pause_flag.clear()
         self.interrupted = None
         todo = tracks if tracks is not None else [t for t in range(self.cart.tracks)
                                                   if t not in self.track_done and t not in self.track_blank]
         try:
             for t in todo:
                 self._check_stop()
+                self._check_pause()
                 self._set_state("surveying", f"track {t}")
                 d = self.cart.direction(t)
                 self._activity("survey", f"Survey pass - track {t}",
@@ -298,6 +318,11 @@ class Engine:
             s = self.summary()
             self._activity("done", "Survey complete",
                            f"{s['blocks']['bad']:,} bad blocks in {s['regions']} damaged regions")
+        except Paused:
+            self.log("survey paused between tracks")
+            self.interrupted = "survey"
+            self._set_state("paused")
+            self._activity("paused", "Paused", "Paused between tracks. Continue the survey when ready.")
         except Stopped:
             self.log("survey stopped by user", "warn")
             self.interrupted = "survey"
@@ -376,10 +401,13 @@ class Engine:
         self._need_cart()
         self._check_slip_lock()
         self.stop_flag.clear()
+        self.pause_flag.clear()
         self.interrupted = None
         try:
             for i, step in enumerate(self.plan):
                 self._check_stop()
+                if step["status"] == "pending":
+                    self._check_pause()
                 if step["status"] != "pending":
                     continue
                 r = self._region_by_id(step["region"])
@@ -406,6 +434,11 @@ class Engine:
             self._activity("done", "Re-reads complete",
                            f"{s['blocks']['recovered']:,} blocks recovered, {s['blocks']['bad']:,} still bad",
                            done=len(self.plan), total=len(self.plan))
+        except Paused:
+            self.log("re-reads paused between passes")
+            self.interrupted = "run_plan"
+            self._set_state("paused")
+            self._activity("paused", "Paused", "Paused between passes. Run plan to continue where it left off.")
         except Stopped:
             self.log("re-read stopped by user", "warn")
             self.interrupted = "run_plan"
@@ -544,13 +577,16 @@ class Engine:
                            "dpll-retry": "tracking-PLL retry", "flux": "clean read"}.get(b.get("src"), b.get("src"))
                     if offset:
                         how = f"head offset {offset:+d}, {how}"
+                    short = {"multipass": f"{len(b['fails'])} reads combined", "dpll-retry": "PLL retry",
+                             "flux": "clean read"}.get(b.get("src"), b.get("src"))
                     items.append({"kind": "block", "track": r.track, "addr": a, "attempt": attempt,
-                                  "ok": True, "text": f"Block {a:,}: recovered on attempt {attempt} ({how})"})
+                                  "ok": True, "how": short, "offset": offset,
+                                  "text": f"Block {a:,}: recovered on attempt {attempt} ({how})"})
                 else:
                     fails = b.get("fails") or [set()]
                     missing = len(set.intersection(*fails))
                     items.append({"kind": "block", "track": r.track, "addr": a, "attempt": attempt, "ok": False,
-                                  "missing": missing, "total": self.cart.block_bytes,
+                                  "missing": missing, "total": self.cart.block_bytes, "offset": offset,
                                   "text": f"Block {a:,}: {missing} of {self.cart.block_bytes} bytes still "
                                           f"failing after attempt {attempt}" +
                                           (f" (head offset {offset:+d})" if offset else "")})
@@ -653,6 +689,7 @@ class Engine:
         last = 0.0
         while left > 0:
             self._check_stop()
+            self._check_pause()
             if time.time() - last > 0.2:
                 self.emit({"event": "rest", "seconds_left": round(left, 1), "of": need, "why": why})
                 last = time.time()
@@ -692,6 +729,31 @@ class Engine:
         with self.blocks_lock:
             return {k: v["state"] for k, v in self.blocks.items()}
 
+    def estimate(self):
+        """Rough remaining time in drive seconds for the survey and for the plan (for display only)."""
+        out = {"survey_s": None, "plan_s": None}
+        if not self.cart:
+            return out
+        rest = max(self.s.min_rest_s, self.s.reverse_rest_s)
+        left = [t for t in range(self.cart.tracks) if t not in self.track_done and t not in self.track_blank]
+        out["survey_s"] = len(left) * (self.cart.track_length / COUNTS_PER_S + rest)
+        pos, last_dir, total = None, None, 0.0
+        L = self.cart.track_length
+        for st in self.plan:
+            if st["status"] != "pending":
+                continue
+            lo = max(self.s.end_zone_counts, st["start"] - self.s.runup_counts)
+            hi = min(L - self.s.end_zone_counts, st["end"] + self.s.runup_counts)
+            stage, finish = (lo, hi + self.s.margin_counts) if st["direction"] == FORWARD else \
+                (hi, lo - self.s.margin_counts)
+            travel = abs(finish - stage) + (abs((pos if pos is not None else stage) - stage))
+            total += travel / COUNTS_PER_S + 2 * self.s.min_rest_s
+            if last_dir and last_dir != st["direction"]:
+                total += self.s.reverse_rest_s - self.s.min_rest_s
+            pos, last_dir = finish, st["direction"]
+        out["plan_s"] = total
+        return out
+
     def summary(self):
         counts = {n: 0 for n in STATE_NAMES.values()}
         for st in self._snapshot().values():
@@ -702,6 +764,7 @@ class Engine:
                 "has_cartridge": self.cart is not None,
                 "slip_lock": self.slip_lock, "interrupted": self.interrupted,
                 "capabilities": self.b.capabilities(),
+                "eta": self.estimate(), "project": self.dir,
                 "survey_complete": bool(self.cart) and all(t in self.track_done or t in self.track_blank
                                                            for t in range(self.cart.tracks)),
                 "plan_total": len(self.plan),

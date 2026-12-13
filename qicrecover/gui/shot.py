@@ -23,9 +23,7 @@ def dark(app):
 
 
 def drive_screenshot(w, prefix):
-    if os.environ.get("SHOT_DARK"):
-        dark(QApplication.instance())
-    w.resize(1600, 1000)
+    w.resize(int(os.environ.get("SHOT_W", 1440)), int(os.environ.get("SHOT_H", 920)))
 
     def shot(name):
         img = w.grab()

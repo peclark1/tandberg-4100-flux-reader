@@ -2,20 +2,23 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QToolTip, QWidget
 
+from . import theme as T
+
 UNREAD, GOOD, RECOVERED, BAD, BLANK = 0, 1, 2, 3, 4
-COLORS = {UNREAD: QColor("#D1D1D1"), GOOD: QColor("#97C459"), RECOVERED: QColor("#378ADD"),
-          BAD: QColor("#E24B4A"), BLANK: QColor("#F1EFE8")}
+COLORS = {UNREAD: QColor(T.TRACK), GOOD: QColor(T.GOOD), RECOVERED: QColor(T.RECOVERED),
+          BAD: QColor(T.BAD), BLANK: QColor(T.CARD)}
 NAMES = {UNREAD: "not read yet", GOOD: "good", RECOVERED: "recovered", BAD: "bad", BLANK: "no data"}
 PRIORITY = {BLANK: 0, UNREAD: 1, GOOD: 2, RECOVERED: 3, BAD: 4}
-LEFT, TOP, ROW_H, ROW_GAP, BOTTOM = 70, 26, 22, 6, 34
-MIN_ROW = 9
+LEFT, TOP, ROW_H, ROW_GAP, BOTTOM, RIGHT = 52, 22, 26, 9, 6, 4
+MIN_ROW = 8
 
 
 class TapeMap(QWidget):
     regionSelected = Signal(dict)
+    regionCleared = Signal()
     hoverBlocks = Signal(int, int, int, object)     # track, first addr, last addr, global position
 
     def __init__(self, parent=None):
@@ -25,15 +28,24 @@ class TapeMap(QWidget):
         self.selected = None
         self.setMouseTracking(True)
         self.setMinimumHeight(200)
+        self.setAttribute(Qt.WA_OpaquePaintEvent, False)
 
     # ---------------- data
     def set_data(self, data):
-        self.data = data if data and data.get("cartridge") else None
+        old = None
         if self.selected is not None and self.data:
-            ids = {r["id"]: r for r in self.data["regions"]}
-            sel = ids.get(self.selected)
-            if sel:
-                self.regionSelected.emit(sel)
+            old = next((r for r in self.data["regions"] if r["id"] == self.selected), None)
+        self.data = data if data and data.get("cartridge") else None
+        if old and self.data:
+            # region ids are renumbered when the map is rebuilt: follow the same stretch of tape instead
+            same = [r for r in self.data["regions"] if r["track"] == old["track"]
+                    and r["first_addr"] <= old["last_addr"] and r["last_addr"] >= old["first_addr"]]
+            if same:
+                self.selected = same[0]["id"]
+                self.regionSelected.emit(same[0])
+            else:
+                self.selected = None
+                self.regionCleared.emit()
         self.updateGeometry()
         self.update()
 
@@ -48,6 +60,9 @@ class TapeMap(QWidget):
         from PySide6.QtCore import QSize
         return QSize(800, TOP + self._n() * (ROW_H + ROW_GAP) + BOTTOM)
 
+    def heightForWidth(self, w):
+        return TOP + self._n() * (ROW_H + ROW_GAP) + BOTTOM
+
     def minimumSizeHint(self):
         from PySide6.QtCore import QSize
         return QSize(400, TOP + self._n() * (MIN_ROW + 3) + BOTTOM)
@@ -56,13 +71,13 @@ class TapeMap(QWidget):
         """Row height and gap that fit the widget's height."""
         n = self._n()
         pitch = max(MIN_ROW + 3, min(ROW_H + ROW_GAP, (self.height() - TOP - BOTTOM) / n))
-        gap = max(3.0, pitch * 0.2)
+        gap = max(3.0, pitch * 0.28)
         return pitch - gap, pitch
 
     # ---------------- geometry
     def _geo(self):
         c = self.data["cartridge"]
-        w = max(50, self.width() - LEFT - 16)
+        w = max(50, self.width() - LEFT - RIGHT)
         return c, w
 
     def _x(self, pos):
@@ -86,41 +101,51 @@ class TapeMap(QWidget):
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
-        pal = self.palette()
-        p.fillRect(self.rect(), pal.base())
-        text = pal.text().color()
-        muted = QColor(text)
-        muted.setAlpha(150)
-        f = QFont(self.font())
-        f.setPointSizeF(f.pointSizeF() * 0.9)
-        p.setFont(f)
-        if not self.data:
-            p.setPen(muted)
-            p.drawText(self.rect(), Qt.AlignCenter, "No cartridge yet - run Setup")
-            return
-        c, w = self._geo()
-        rh = self._rows()[0]
+        n = self._n()
+        rh, pitch = self._rows()
+        w = max(50, self.width() - LEFT - RIGHT)
+        muted = QColor(T.MUTED)
+        p.setFont(T.font(11))
         p.setPen(muted)
-        p.drawText(QRectF(LEFT, 4, 120, 18), Qt.AlignLeft | Qt.AlignVCenter, "Start of tape")
-        p.drawText(QRectF(LEFT + w - 120, 4, 120, 18), Qt.AlignRight | Qt.AlignVCenter, "End of tape")
-        for t, row in enumerate(self.data["rows"]):
+        p.drawText(QRectF(LEFT, 0, 100, 16), Qt.AlignLeft | Qt.AlignVCenter, "BOT")
+        p.drawText(QRectF(LEFT + w - 100, 0, 100, 16), Qt.AlignRight | Qt.AlignVCenter, "EOT")
+        rows = self.data["rows"] if self.data else [[] for _ in range(n)]
+        has_reads = any(row and row[0][2] != BLANK for row in rows) if self.data else False
+        mono = T.font(11, mono=True)
+        for t in range(n):
             y = self._row_y(t)
-            p.setPen(text)
-            arrow = "→" if t % 2 == 0 else "←"
-            p.drawText(QRectF(4, y, LEFT - 10, rh), Qt.AlignRight | Qt.AlignVCenter, f"{t} {arrow}")
-            p.fillRect(QRectF(LEFT, y, w, rh), COLORS[UNREAD].lighter(115))
+            row = rows[t] if t < len(rows) else []
+            blank = bool(row) and row[0][2] == BLANK
+            p.setFont(mono)
+            p.setPen(QColor(T.FAINT if blank else T.BODY))
+            p.drawText(QRectF(0, y, LEFT - 8, rh), Qt.AlignRight | Qt.AlignVCenter,
+                       f"{t} {'→' if t % 2 == 0 else '←'}")
+            rect = QRectF(LEFT, y, w, rh)
+            if blank:
+                pen = QPen(QColor("#343A44"), 1, Qt.DashLine)
+                p.setPen(pen)
+                p.setBrush(Qt.NoBrush)
+                p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 4, 4)
+                continue
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(T.TRACK if self.data else "#23272E"))
+            p.drawRoundedRect(rect, 4, 4)
+            if not self.data:
+                continue
+            c = self.data["cartridge"]
+            # one state per pixel column, worst state wins
             prio = [-1] * (int(w) + 2)
             for start, count, st in row:
-                if st == BLANK:
-                    x0, x1 = LEFT, LEFT + w
-                else:
-                    pa = self._block_pos(t, start)
-                    pb = self._block_pos(t, start + count - 1)
-                    x0, x1 = sorted((self._x(pa), self._x(pb + c["counts_per_block"])))
+                pa, pb = self._block_pos(t, start), self._block_pos(t, start + count - 1)
+                x0, x1 = sorted((self._x(pa), self._x(pb + c["counts_per_block"])))
                 i0, i1 = int(x0 - LEFT), max(int(x0 - LEFT) + 1, int(x1 - LEFT + 0.999))
                 for i in range(max(0, i0), min(len(prio), i1)):
-                    if PRIORITY[st] > (PRIORITY.get(prio[i], -1) if prio[i] >= 0 else -1):
+                    if prio[i] < 0 or PRIORITY[st] > PRIORITY[prio[i]]:
                         prio[i] = st
+            p.save()
+            clip = QPainterPath()
+            clip.addRoundedRect(rect, 4, 4)
+            p.setClipPath(clip)
             i = 0
             while i < len(prio):
                 if prio[i] < 0:
@@ -129,44 +154,49 @@ class TapeMap(QWidget):
                 j = i
                 while j < len(prio) and prio[j] == prio[i]:
                     j += 1
-                p.fillRect(QRectF(LEFT + i, y, j - i, rh), COLORS[prio[i]])
+                width = j - i
+                if prio[i] in (BAD, RECOVERED):
+                    width = max(width, 3)           # damage stays visible even when tiny
+                p.fillRect(QRectF(LEFT + i, y, width, rh), COLORS[prio[i]])
                 i = j
-        # regions
-        for r in self.data["regions"]:
-            y = self._row_y(r["track"])
-            x0, x1 = self._x(r["start"]), self._x(r["end"])
-            rect = QRectF(x0 - 3, y - 3, max(6.0, x1 - x0 + 6), rh + 6)
-            sel = r["id"] == self.selected
-            pen = QPen(QColor("#BA7517") if r["unrecovered"] else QColor("#185FA5"), 2.5 if sel else 1.2)
-            if not sel:
-                pen.setStyle(Qt.DashLine)
-            p.setPen(pen)
-            p.setBrush(Qt.NoBrush)
-            p.drawRoundedRect(rect, 3, 3)
-        # head
-        if self.head:
-            t, pos, d = self.head
-            if 0 <= t < len(self.data["rows"]):
-                x, y = self._x(pos), self._row_y(t)
-                p.setPen(QPen(QColor("#2C2C2C"), 1.5))
-                p.drawLine(QPointF(x, TOP - 6), QPointF(x, self._row_y(len(self.data["rows"]) - 1) + rh + 4))
-                tri = QPolygonF([QPointF(x - 6, y - 9), QPointF(x + 6, y - 9), QPointF(x, y - 1)])
-                p.setBrush(QColor("#2C2C2C") if d else Qt.NoBrush)
-                p.drawPolygon(tri)
-        # legend
-        ly = self._row_y(len(self.data["rows"])) + 6
-        x = LEFT
-        for st in (GOOD, RECOVERED, BAD, UNREAD, BLANK):
-            p.fillRect(QRectF(x, ly + 3, 14, 12), COLORS[st])
-            p.setPen(text)
-            p.drawText(QRectF(x + 20, ly, 110, 18), Qt.AlignLeft | Qt.AlignVCenter, NAMES[st])
-            x += 130
-        p.setPen(QPen(QColor("#BA7517"), 1.2, Qt.DashLine))
-        p.drawRoundedRect(QRectF(x, ly + 2, 16, 14), 3, 3)
-        p.setPen(text)
-        p.drawText(QRectF(x + 22, ly, 160, 18), Qt.AlignLeft | Qt.AlignVCenter, "damaged region")
+            p.restore()
+        if self.data:
+            for r in self.data["regions"]:             # only the selected region is outlined
+                if r["id"] != self.selected:
+                    continue
+                y = self._row_y(r["track"])
+                x0, x1 = self._x(r["start"]), self._x(r["end"])
+                rect = QRectF(x0 - 3, y - 3, max(7.0, x1 - x0 + 6), rh + 6)
+                p.setPen(QPen(QColor(T.SELECT), 2))
+                p.setBrush(Qt.NoBrush)
+                p.drawRoundedRect(rect, 4, 4)
+            if self.head:
+                t, pos, d = self.head
+                if 0 <= t < n:
+                    x, y = self._x(pos), self._row_y(t)
+                    p.setPen(QPen(QColor(T.TEXT), 2))
+                    p.drawLine(QPointF(x, TOP - 6), QPointF(x, self._row_y(n - 1) + rh + 4))
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QColor(T.TEXT))
+                    p.drawPolygon(QPolygonF([QPointF(x - 7, y - 10), QPointF(x + 7, y - 10), QPointF(x, y - 1)]))
+        if not has_reads:
+            box = QRectF(0, 0, 400, 118)
+            box.moveCenter(QPointF(LEFT + w / 2, TOP + n * pitch / 2))
+            p.setPen(QPen(QColor(T.LINE), 1))
+            bg = QColor(T.CARD)
+            bg.setAlpha(235)
+            p.setBrush(bg)
+            p.drawRoundedRect(box, 12, 12)
+            p.setPen(QColor(T.TEXT))
+            p.setFont(T.font(15, 600))
+            p.drawText(QRectF(box.x(), box.y() + 18, box.width(), 24), Qt.AlignHCenter, "Nothing read yet")
+            p.setPen(QColor(T.BODY))
+            p.setFont(T.font(13))
+            p.drawText(QRectF(box.x() + 24, box.y() + 48, box.width() - 48, 60),
+                       Qt.AlignHCenter | Qt.TextWordWrap,
+                       "The survey fills this map in, one track at a time. Damaged spots show up in red as "
+                       "they are found.")
 
-    # ---------------- interaction
     def _region_at(self, pt):
         if not self.data:
             return None
@@ -217,4 +247,6 @@ class TapeMap(QWidget):
         self.selected = r["id"] if r else None
         if r:
             self.regionSelected.emit(r)
+        else:
+            self.regionCleared.emit()
         self.update()

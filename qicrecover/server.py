@@ -87,7 +87,10 @@ class Handler(socketserver.StreamRequestHandler):
                 def reply(obj, rid=rid, cmd=cmd):
                     hub.broadcast({"event": "reply", "id": rid, "cmd": cmd, **obj})
 
-                if cmd == "stop":
+                if cmd == "pause":
+                    hub.engine.request_pause()
+                    reply({"ok": True})
+                elif cmd == "stop":
                     hub.engine.request_stop()
                     reply({"ok": True})
                 elif cmd == "status":
