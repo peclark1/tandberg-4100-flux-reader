@@ -21,9 +21,10 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont, QTextCursor
 from PySide6.QtWidgets import (QApplication, QCheckBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
                                QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
-                               QPushButton, QSpinBox, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
+                               QPushButton, QSpinBox, QSplitter, QStackedWidget, QToolTip, QVBoxLayout,
+                               QWidget)
 
-from .activity import ActivityPanel
+from .activity import ActivityPanel, ManualPanel
 from .conn import EngineConnection
 from .tapemap import TapeMap
 
@@ -97,6 +98,12 @@ class MainWindow(QMainWindow):
         # ---- centre: map on top; wizard page + activity panel below
         self.map = TapeMap()
         self.map.regionSelected.connect(self.show_region)
+        self.map.hoverBlocks.connect(self.on_hover_blocks)
+        self.hover_req = None
+        self.hover_timer = QTimer(self)
+        self.hover_timer.setSingleShot(True)
+        self.hover_timer.setInterval(90)
+        self.hover_timer.timeout.connect(self.fetch_hover)
         self.pages = QStackedWidget()
         for build in (self.page_setup, self.page_survey, self.page_map, self.page_plan, self.page_reread,
                       self.page_export):
@@ -123,9 +130,15 @@ class MainWindow(QMainWindow):
         wl.addLayout(nav)
 
         self.activity = ActivityPanel()
+        self.manual = ManualPanel(self.conn, self.run_action)
+        act_col = QWidget()
+        acl = QVBoxLayout(act_col)
+        acl.setContentsMargins(0, 0, 0, 0)
+        acl.addWidget(self.activity, 1)
+        acl.addWidget(self.manual)
         lower = QSplitter(Qt.Horizontal)
         lower.addWidget(wizard)
-        lower.addWidget(self.activity)
+        lower.addWidget(act_col)
         lower.setSizes([560, 700])
         centre = QSplitter(Qt.Vertical)
         centre.addWidget(self.map)
@@ -236,13 +249,20 @@ class MainWindow(QMainWindow):
         form.addRow("Extra passes per region (wear budget)", self.budget)
         form.addRow("Rest between motions", self.rest)
         form.addRow("Rest before reversing", self.rev_rest)
+        self.vary_off = QCheckBox("Vary the head position on later attempts (centre, +1, -1, +2, -2 steps)")
+        self.vary_off.setChecked(True)
+        self.vary_note = QLabel("")
+        self.vary_note.setWordWrap(True)
+        form.addRow(self.vary_off)
+        form.addRow(self.vary_note)
         box = QGroupBox("How gentle")
         box.setLayout(form)
         self.plan_btn, row = self._action("Make plan", self.do_plan)
         self.plan_text = para()
-        return self._page("Each damaged region gets a few extra passes, alternating direction. Every pass starts "
-                          "from a run-up before the region and carries on past it, so the tape is never stopped "
-                          "or reversed on a bad spot, and never turned around near either end of the reel.",
+        return self._page("Each damaged region gets a few extra passes, alternating direction and, if the drive "
+                          "can, moving the head slightly off the track centre on later attempts. Every pass "
+                          "starts from a run-up before the region and carries on past it, so the tape is never "
+                          "stopped or reversed on a bad spot, and never turned around near either end of the reel.",
                           box, row, self.plan_text)
 
     def page_reread(self):
@@ -334,7 +354,7 @@ class MainWindow(QMainWindow):
 
     def do_plan(self):
         self.conn.call("settings", min_rest_s=self.rest.value(), reverse_rest_s=self.rev_rest.value(),
-                       wear_budget=self.budget.value())
+                       wear_budget=self.budget.value(), vary_head_offset=self.vary_off.isChecked())
         self.run_action("make_plan", budget=self.budget.value())
 
     def run_action(self, cmd, **args):
@@ -342,11 +362,15 @@ class MainWindow(QMainWindow):
             return
         self.busy = True
         self.update_wizard()
+        self.manual.update_state(busy=True)
         self.conn.call(cmd, callback=lambda ev, cmd=cmd: self.on_action_done(cmd, ev), **args)
 
     def on_action_done(self, cmd, ev):
         self.busy = False
+        self.manual.update_state(busy=False)
         ok = ev.get("ok")
+        if ok and cmd == "retry":
+            cmd = "survey" if self.current <= SURVEY else "run_plan"
         if not ok and ev.get("error") != "stopped":
             QMessageBox.warning(self, cmd, ev.get("error", "?"))
         res = ev.get("result") or {}
@@ -361,8 +385,10 @@ class MainWindow(QMainWindow):
                 "Click <b>Next</b> to review the map." if res.get("survey_complete") else "Survey paused.")
         elif ok and cmd == "make_plan":
             regions = len({s["region"] for s in res})
-            self.plan_text.setText(f"✓ <b>{len(res)}</b> re-read passes over <b>{regions}</b> regions. Click "
-                                   "<b>Next</b> to run them." if res else "✓ Nothing to re-read.")
+            offs = sorted({s.get("offset", 0) for s in res})
+            self.plan_text.setText(f"✓ <b>{len(res)}</b> re-read passes over <b>{regions}</b> regions" +
+                                   (f", head offsets {', '.join(f'{o:+d}' for o in offs)}" if len(offs) > 1 else "")
+                                   + ". Click <b>Next</b> to run them." if res else "✓ Nothing to re-read.")
         elif ok and cmd == "run_plan":
             b = res.get("blocks", {})
             self.reread_lbl.setText(f"✓ Recovered {b.get('recovered', 0):,} blocks; still bad: "
@@ -391,6 +417,7 @@ class MainWindow(QMainWindow):
             self.budget.setValue(int(s.get("wear_budget", 3)))
             self.rest.setValue(int(s.get("min_rest_s", 20)))
             self.rev_rest.setValue(int(s.get("reverse_rest_s", 30)))
+            self.vary_off.setChecked(bool(s.get("vary_head_offset", True)))
         self.update_summary(r.get("summary", {}))
         if first:
             if self.summary.get("plan_total"):
@@ -439,6 +466,12 @@ class MainWindow(QMainWindow):
             f"<span style='color:#378ADD'>■</span> recovered {b.get('recovered', 0):,}<br>"
             f"<span style='color:#E24B4A'>■</span> bad {b.get('bad', 0):,}<br>"
             f"total read {total:,}<br>passes {s.get('passes', 0)}")
+        caps = s.get("capabilities") or {}
+        n = int(caps.get("head_offset_steps", 0))
+        self.vary_off.setEnabled(n > 0)
+        self.vary_note.setText(f"This drive can offset the head up to ±{n} steps." if n else
+                               "Head offset is not available on this drive yet, so attempts vary only direction.")
+        self.manual.update_state(summary=s)
         if not self.busy:
             self.update_wizard()
 
@@ -457,6 +490,7 @@ class MainWindow(QMainWindow):
         elif e == "head":
             self.map.set_head(ev["track"], ev["pos"], ev.get("direction"))
             self.activity.on_head(ev)
+            self.manual.set_position(ev["pos"])
         elif e == "detail":
             self.activity.on_detail(ev["text"])
         elif e == "rest":
@@ -470,6 +504,62 @@ class MainWindow(QMainWindow):
             if "summary" in ev:
                 self.update_summary(ev["summary"])
             self.request_map()
+
+    # ------------------------------------------------------------------ map hover: block history
+    def on_hover_blocks(self, track, a0, a1, gpos):
+        self.hover_req = (track, a0, a1, gpos)
+        self.hover_timer.start()
+
+    def fetch_hover(self):
+        if not self.hover_req or not self.conn.is_connected():
+            return
+        track, a0, a1, gpos = self.hover_req
+        self.conn.call("block_info", callback=lambda ev, key=self.hover_req: self.show_hover(ev, key),
+                       track=track, addr=a0, addr_to=a1)
+
+    def show_hover(self, ev, key):
+        if key != self.hover_req or not ev.get("ok"):
+            return
+        i = ev["result"]
+        a0, a1 = i["range"]
+        state = i["state"]
+        col = {"good": "#97C459", "recovered": "#378ADD", "bad": "#E24B4A"}.get(state, "#B4B2A9")
+        lines = [f"<b>Track {i['track']} · block {i['addr']:,}</b>"]
+        if a1 > a0:
+            rc = i["range_counts"]
+            lines.append(f"<small>this pixel covers blocks {a0:,}-{a1:,}: " +
+                         ", ".join(f"{v} {k}" for k, v in rc.items()) + " (showing the worst)</small>")
+        how = {"multipass": "combined damaged reads", "dpll-retry": "tracking-PLL retry",
+               "flux": "clean read"}.get(i.get("src"), i.get("src") or "")
+        st = f"<span style='color:{col}'><b>{state.upper()}</b></span>"
+        if state == "bad":
+            st += f" - {i['missing']} of {i['total']} bytes still failing"
+        elif state == "recovered":
+            st += f" ({how})"
+        lines.append(st)
+        r = self.map.region_for(i["track"], i["addr"])
+        if r:
+            lines.append(f"Region {r['id']}: {r['unrecovered']} of {r['blocks']} still bad, re-read attempts "
+                         f"{r['passes']} of {r['budget']}, passed over {r.get('wear', 0)} times")
+        reads = i["reads"]
+        if reads:
+            rows = []
+            for rd in reads[-10:]:
+                res = ("<span style='color:#639922'>✔ ok</span>" + (f" ({rd['source']})" if rd["source"] != "flux"
+                                                                     else "") if rd["ok"] else
+                       f"<span style='color:#E24B4A'>✖ {rd['bad']} bytes bad</span>")
+                off = f"{rd['offset']:+d}" if rd["offset"] else ""
+                rows.append(f"<tr><td>pass {rd['pass']}</td><td>{rd['kind']}</td><td>{rd['direction']}</td>"
+                            f"<td>{off}</td><td>{res}</td></tr>")
+            more = f"<br><small>... {len(reads) - 10} earlier reads not shown</small>" if len(reads) > 10 else ""
+            lines.append(f"Read {len(reads)} time{'s' if len(reads) != 1 else ''} "
+                         f"({sum(1 for r in reads if not r['ok'])} failed):"
+                         "<table cellspacing=4><tr><th align=left>Pass</th><th align=left>Kind</th>"
+                         "<th align=left>Direction</th><th align=left>Offset</th><th align=left>Result</th></tr>"
+                         + "".join(rows) + "</table>" + more)
+        else:
+            lines.append("Not read yet")
+        QToolTip.showText(key[3], "<br>".join(lines), self.map)
 
     def log(self, msg, level="info"):
         color = {"error": "#E24B4A", "warn": "#EF9F27"}.get(level, self.palette().text().color().name())
@@ -504,6 +594,8 @@ def main(argv=None):
     ap.add_argument("--serial", default="/dev/ttyUSB0")
     ap.add_argument("--speedup", default="40")
     ap.add_argument("--blocks-per-track", default="6000")
+    ap.add_argument("--sim-slip-after", metavar="N", help="simulator: tape goes slack after N motions")
+    ap.add_argument("--sim-write-offset", metavar="STEPS", help="simulator: tape written STEPS off track centre")
     ap.add_argument("--screenshot", help=argparse.SUPPRESS)
     a, qt_args = ap.parse_known_args(argv)
 
@@ -516,6 +608,10 @@ def main(argv=None):
         cmd = [sys.executable, "-m", "qicrecover.server", "--project", a.project, "--port", str(port)]
         cmd += (["--sim", "--speedup", a.speedup, "--blocks-per-track", a.blocks_per_track] if a.sim
                 else ["--real", "--serial", a.serial])
+        if a.sim and a.sim_slip_after:
+            cmd += ["--slip-after", a.sim_slip_after]
+        if a.sim and a.sim_write_offset:
+            cmd += ["--write-offset", a.sim_write_offset]
         proc = subprocess.Popen(cmd, cwd=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
     w = MainWindow(port, proc, sim=not a.real)
     w.show()

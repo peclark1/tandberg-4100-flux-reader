@@ -75,7 +75,21 @@ class RealDrive(DriveBackend):
         if fmt != cur:
             raise DriveError(f"speed index {cur} != cartridge read speed {fmt} after prime")
 
-    def seek_track(self, track):
+    def capabilities(self):
+        # Head offset needs the head-step routine ($43/$44, $7ACF) worked out; slow jog needs a tested slower
+        # speed index; slip check needs the counter recorded during motion. Until then: normal-speed jog only.
+        return {"head_offset_steps": 0, "jog": True, "slow_jog": False, "slip_check": False}
+
+    def jog(self, direction, seconds):
+        self.move(direction)
+        try:
+            time.sleep(max(0.0, min(2.0, seconds)))
+        finally:
+            self.stop()
+
+    def seek_track(self, track, offset=0):
+        if offset:
+            raise DriveError("head offset not implemented on the real drive yet")
         if track != 0:
             raise DriveError("head seek beyond track 0 not implemented yet (needs register call to $7ACF)")
 

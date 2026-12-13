@@ -16,7 +16,7 @@ import traceback
 from .drive import DriveError
 from .engine import Engine, Interlock, Settings, Stopped
 
-ACTIONS = {"setup", "survey", "make_plan", "run_plan", "export"}
+ACTIONS = {"setup", "survey", "make_plan", "run_plan", "export", "jog", "retry"}
 
 
 class Hub:
@@ -94,6 +94,11 @@ class Handler(socketserver.StreamRequestHandler):
                     reply({"ok": True, "result": {"busy": hub.busy(), "summary": hub.engine.summary(),
                                                   "action": hub.engine.action,
                                                   "settings": hub.engine.s.__dict__}})
+                elif cmd == "block_info":
+                    try:
+                        reply({"ok": True, "result": hub.engine.block_info(**args)})
+                    except Exception as e:                 # noqa: BLE001
+                        reply({"ok": False, "error": repr(e)})
                 elif cmd == "activity":
                     reply({"ok": True, "result": hub.engine.act})
                 elif cmd == "map":
@@ -132,7 +137,7 @@ def make_backend(a):
     if a.sim:
         from .sim import SimDrive
         return SimDrive(blocks_per_track=a.blocks_per_track, speedup=a.speedup, seed=a.seed,
-                        analyzer_dropout=a.dropout)
+                        analyzer_dropout=a.dropout, slip_after_passes=a.slip_after, write_offset=a.write_offset)
     from .real import RealDrive
     return RealDrive(port=a.serial, tape=a.tape)
 
@@ -150,6 +155,10 @@ def main(argv=None):
     ap.add_argument("--blocks-per-track", type=int, default=6000, help="simulator: cartridge size")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--dropout", type=float, default=0.02, help="simulator: analyzer dropout rate")
+    ap.add_argument("--slip-after", type=int, default=None, metavar="N",
+                    help="simulator: the tape goes slack (and slips) after N motions")
+    ap.add_argument("--write-offset", type=int, default=0, metavar="STEPS",
+                    help="simulator: tape was written by a drive whose head sat STEPS off centre")
     a = ap.parse_args(argv)
     backend = make_backend(a)
     hub = Hub(lambda emit: Engine(backend, a.project, emit=emit))

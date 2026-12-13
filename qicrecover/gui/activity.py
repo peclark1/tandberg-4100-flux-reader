@@ -10,7 +10,7 @@ PHASES = {  # pill text, accent colour
     "idle": ("IDLE", "#888780"), "survey": ("SURVEY", "#378ADD"), "reread": ("RE-READ", "#7F77DD"),
     "position": ("POSITIONING", "#378ADD"), "rest": ("RESTING", "#BA7517"), "decode": ("DECODING", "#1D9E75"),
     "done": ("DONE", "#639922"), "stopped": ("STOPPED", "#A32D2D"), "interlock": ("SAFETY STOP", "#A32D2D"),
-    "setup": ("SETUP", "#378ADD"),
+    "setup": ("SETUP", "#378ADD"), "manual": ("MANUAL", "#D85A30"),
 }
 
 
@@ -202,3 +202,86 @@ class ActivityPanel(QFrame):
             self.set_phase(getattr(self, "run_phase", "idle"))
             self.detail.setText(f"Attempt finished: {ok} of {len(items)} damaged blocks recovered" +
                                 (", the rest still failing" if ok < len(items) else ""))
+
+
+class ManualPanel(QFrame):
+    """Manual tape control: slow jogs (e.g. to take up slack after a slip safety stop) and Retry."""
+
+    def __init__(self, conn, run_action, parent=None):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QCheckBox, QComboBox, QPushButton
+        self.conn, self.run_action = conn, run_action
+        self.setObjectName("manual")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 8, 12, 8)
+        self.title = QLabel("<b>Manual tape control</b>")
+        lay.addWidget(self.title)
+        self.msg = QLabel("")
+        self.msg.setWordWrap(True)
+        lay.addWidget(self.msg)
+        row = QHBoxLayout()
+        self.rev = QPushButton("◀  Jog reverse")
+        self.fwd = QPushButton("Jog forward  ▶")
+        self.length = QComboBox()
+        for label, sec in (("0.25 s", 0.25), ("0.5 s", 0.5), ("1 s", 1.0), ("2 s", 2.0)):
+            self.length.addItem(label, sec)
+        self.length.setCurrentIndex(1)
+        self.rev.clicked.connect(lambda: self.jog("reverse"))
+        self.fwd.clicked.connect(lambda: self.jog("forward"))
+        row.addWidget(self.rev)
+        row.addWidget(self.length)
+        row.addWidget(self.fwd)
+        row.addStretch(1)
+        self.pos_lbl = QLabel("")
+        row.addWidget(self.pos_lbl)
+        lay.addLayout(row)
+        self.speed_lbl = QLabel("")
+        lay.addWidget(self.speed_lbl)
+        row2 = QHBoxLayout()
+        self.retry_btn = QPushButton("Retry")
+        self.rezero = QCheckBox("Re-zero the position counter at BOT first")
+        self.rezero.setChecked(True)
+        self.retry_btn.clicked.connect(lambda: self.run_action("retry", rezero=self.rezero.isChecked()))
+        row2.addWidget(self.retry_btn)
+        row2.addWidget(self.rezero)
+        row2.addStretch(1)
+        lay.addLayout(row2)
+        self.caps, self.busy, self.summary = {}, False, {}
+        self.update_state()
+
+    def jog(self, direction):
+        self.run_action("jog", direction=direction, seconds=self.length.currentData())
+
+    def set_position(self, pos):
+        self.pos_lbl.setText(f"counter {pos:,.0f}")
+
+    def update_state(self, summary=None, busy=None):
+        if summary is not None:
+            self.summary = summary
+            self.caps = summary.get("capabilities") or {}
+        if busy is not None:
+            self.busy = busy
+        s = self.summary
+        can_jog = bool(self.caps.get("jog")) and bool(s.get("has_cartridge")) and not self.busy
+        for b in (self.rev, self.fwd, self.length):
+            b.setEnabled(can_jog)
+        self.speed_lbl.setText(
+            "" if not self.caps else
+            "Slow jog, about a third of read speed, at most 2 s per press." if self.caps.get("slow_jog") else
+            ("Jog runs at normal tape speed on this drive (slow jog not available yet), so keep presses short."
+             if self.caps.get("jog") else "Manual jog is not available on this drive."))
+        what = {"survey": "survey", "run_plan": "re-reads"}.get(s.get("interrupted"))
+        self.retry_btn.setText(f"Retry the {what}" if what else "Retry")
+        self.retry_btn.setEnabled(bool(what) and not self.busy)
+        self.rezero.setEnabled(bool(what) and not self.busy)
+        if s.get("slip_lock"):
+            self.msg.setText("<span style='color:#E24B4A'><b>Tape-slip safety stop.</b></span> The tape is "
+                             "probably loose in the cartridge. Automatic reading is locked. Take up the slack with "
+                             "short jogs (watch the reels through the cartridge window), then press <b>Retry</b>.")
+            self.setStyleSheet("#manual{border:2px solid #E24B4A;border-radius:6px}")
+        elif what:
+            self.msg.setText(f"The {what} was interrupted. Press <b>Retry</b> to continue.")
+            self.setStyleSheet("#manual{border:1px solid #BA7517;border-radius:6px}")
+        else:
+            self.msg.setText("For taking up slack or nudging the tape. The flux capture runs during every jog.")
+            self.setStyleSheet("#manual{border:1px solid palette(mid);border-radius:6px}")

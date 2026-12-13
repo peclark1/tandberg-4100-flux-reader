@@ -39,9 +39,36 @@ def test_capture_death_stops_tape():
     d, e = make()
     e.setup(True)
     d.analyzer_dropout = 1000.0       # capture dies almost at once
-    with pytest.raises(Interlock):
-        e.survey([0])
+    e.survey([0])
+    assert e.interrupted == "survey" and e.state == "paused"
     assert not d.moving()
+
+
+def test_slip_lock_jog_retry():
+    d, e = make(slip_after_passes=3)
+    e.setup(True)
+    e.survey()                        # goes slack after a few passes -> slip safety stop
+    assert e.slip_lock and e.interrupted == "survey"
+    with pytest.raises(Interlock):
+        e.run_plan()                  # automatic reading refused while locked
+    for i in range(8):
+        e.jog("reverse" if i % 2 == 0 else "forward", 2.0)   # slow jogs take up the slack
+    assert d.slack == 0
+    e.retry()
+    assert e.slip_lock is None and e.summary()["survey_complete"]
+    assert not d.moving()
+
+
+def test_head_offsets_in_plan_and_block_info():
+    d, e = make()
+    e.setup(True)
+    e.survey()
+    plan = e.make_plan(budget=3)
+    assert {p["offset"] for p in plan} >= {0, 1, -1}
+    e.run_plan()
+    r = e.regions[0] if e.regions else None
+    info = e.block_info(0, 0, 1499)
+    assert info["reads"] and info["state"] in ("bad", "recovered", "good")
 
 
 def test_stop_request():

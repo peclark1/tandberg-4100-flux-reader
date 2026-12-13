@@ -25,11 +25,12 @@ class Zone:
     tracks: Optional[List[int]]   # None = every track (brake-band damage)
     passes: int = 0
     name: str = ""
+    best_offset: dict = None      # track -> head offset (steps) that reads this damage best
 
 
 class SimDrive(DriveBackend):
     def __init__(self, tracks=15, blocks_per_track=16000, written_fraction=0.55, seed=1,
-                 speedup=40.0, analyzer_dropout=0.02, slip_after_passes=None, fmt="QIC-120"):
+                 speedup=40.0, analyzer_dropout=0.02, slip_after_passes=None, fmt="QIC-120", slack_counts=350, write_offset=0):
         self.rng = random.Random(seed)
         cpb = 2.68
         lead = 860
@@ -55,6 +56,11 @@ class SimDrive(DriveBackend):
         self.seg_start = None
         self.total_passes = 0
         self.slip = 0.0
+        self.slack = 0.0                 # loose tape in the cartridge (counts); makes the tape slip on the capstan
+        self.slack_counts = slack_counts
+        self.write_offset = write_offset  # tape written on a drive whose head sat this many steps off
+        self.head_offset = 0
+        self.jogging = False
         self.zones = self._make_zones()
         self.cores = {}                                         # (zone, track, addr) -> lost byte offsets
 
@@ -68,6 +74,12 @@ class SimDrive(DriveBackend):
             w = self.rng.uniform(3, 18)
             tr = [self.rng.randrange(self.cart.tracks)]
             z.append(Zone(s, s + w, self.rng.uniform(0.15, 0.8), tr, name=f"defect {i + 1}"))
+        # Damage across the whole tape width (brake band) gains little from moving the head. Narrow defects
+        # often sit nearer one edge of the track, so a small offset reads past them better.
+        for zone in z:
+            zone.best_offset = {t: (0 if zone.tracks is None and self.rng.random() < 0.7
+                                    else self.rng.choice([-2, -1, -1, 0, 1, 1, 2]))
+                                for t in range(self.cart.tracks)}
         return z
 
     def block_pos(self, track, addr):
@@ -101,15 +113,25 @@ class SimDrive(DriveBackend):
             moving_dt = dt
             if self.motion_started is not None and self.t - self.motion_started < ramp:
                 moving_dt = max(0.0, dt - (ramp - (self.t - self.motion_started)))
+            if self.jogging:
+                moving_dt = dt                                  # slow jog: no ramp to speak of
             self.pos += self.vel * moving_dt
-            if self.slip_after_passes is not None and self.total_passes > self.slip_after_passes:
-                self.slip += 0.05 * self.vel * moving_dt        # capstan counts more than the tape moves
+            if (self.slip_after_passes is not None and self.total_passes > self.slip_after_passes
+                    and not self.slack and not self.jogging):
+                self.slack = self.slack_counts                  # the tape has gone loose in the cartridge
+                self.slip_after_passes = None
+            if self.slack > 0:
+                if self.jogging:                                # slow motion lets the belt take the slack up
+                    self.slack = max(0.0, self.slack - 0.8 * abs(self.vel) * moving_dt)
+                else:
+                    self.slip += 0.05 * self.vel * moving_dt    # capstan counts more than the tape moves
             if self.pos >= self.cart.track_length - 100 and self.vel > 0:      # EOT zone: firmware stops
                 self.pos = self.cart.track_length - 100
                 self._end_segment(); self.vel = 0.0
             if self.pos <= -120 and self.vel < 0:                              # BOT
                 self.pos = -120
                 self._end_segment(); self.vel = 0.0
+                self.slip = 0.0                                 # counter re-zeros at BOT (-120)
         if self.capture and not self.capture_dead and self.vel and \
                 self.rng.random() < self.analyzer_dropout * dt / 10:
             self.capture_dead = True
@@ -123,12 +145,18 @@ class SimDrive(DriveBackend):
         self.pos = -120.0
         self.t += 8.0                     # rewind + one-block read
 
-    def seek_track(self, track):
+    def capabilities(self):
+        return {"head_offset_steps": 2, "jog": True, "slow_jog": True, "slip_check": True}
+
+    def seek_track(self, track, offset=0):
         if self.vel:
             raise DriveError("seek while moving")
         if not 0 <= track < self.cart.tracks:
             raise DriveError(f"track {track} out of range")
+        if abs(offset) > 2:
+            raise DriveError("head offset out of range")
         self.head_track = track
+        self.head_offset = offset
         self.t += 0.4
 
     def track(self):
@@ -157,14 +185,15 @@ class SimDrive(DriveBackend):
         speed = 1.0 if self.speed_index == 5 else 2.9       # unprimed: wrong speed (as seen on run 7/8)
         self.vel = IPS_COUNTS * speed * (1 if direction == FORWARD else -1)
         self.motion_started = self.t
-        self.seg_start = (self.head_track, self.pos, direction, self.primed and self.speed_index == 5, self.slip)
+        self.seg_start = (self.head_track, self.pos, direction, self.primed and self.speed_index == 5, self.slip,
+                          self.head_offset)
         self.total_passes += 1
         self.t += 0.05
 
     def _end_segment(self):
         if self.seg_start and self.capture:
-            tr, p0, d, ok, s0 = self.seg_start
-            self.segments.append((tr, p0, self.pos, d, ok, not self.capture_dead, s0, self.slip))
+            tr, p0, d, ok, s0, off = self.seg_start
+            self.segments.append((tr, p0, self.pos, d, ok, not self.capture_dead, s0, self.slip, off))
             self._wear(tr, p0, self.pos)
         self.seg_start = None
 
@@ -173,6 +202,25 @@ class SimDrive(DriveBackend):
             self._end_segment()
             self.vel = 0.0
             self.t += 0.4
+
+    def jog(self, direction, seconds):
+        """Slow manual motion: about a third of read speed, at most 2 s."""
+        if not self.unlocked:
+            raise DriveError("service port locked")
+        if self.vel:
+            raise DriveError("already moving")
+        self.jogging = True
+        self.vel = IPS_COUNTS * 0.3 * (1 if direction == FORWARD else -1)
+        try:
+            left = max(0.0, min(2.0, seconds))
+            while left > 0 and self.vel:
+                step = min(0.1, left)
+                self.sleep(step)
+                left -= step
+        finally:
+            self.vel = 0.0
+            self.jogging = False
+            self.t += 0.2
 
     def stop_capture(self):
         path = self.capture
@@ -210,7 +258,7 @@ class SimDrive(DriveBackend):
     def _readings_for(self, segments):
         out = []
         cpb = self.cart.counts_per_block
-        for tr, a, b, d, ok_speed, alive, s0, s1 in segments:
+        for tr, a, b, d, ok_speed, alive, s0, s1, off in segments:
             n = self.blocks_on_track(tr)
             if n == 0:
                 continue
@@ -232,11 +280,24 @@ class SimDrive(DriveBackend):
                     out.append(Reading(tr, addr, p, False, list(range(BLOCK_BYTES)), "flux", 0.0, ctr))
                     continue
                 dmg = self._damage(tr, p, p + cpb)
+                miss = abs(off - self.write_offset)                       # how far the head is off the track
+                if dmg is None and miss and self.rng.random() < 0.06 * miss ** 2:
+                    dmg = (-1, Zone(p, p + cpb, 0.5 + 0.1 * miss, [tr], name="off-track",
+                                    best_offset={tr: self.write_offset}))
                 if dmg is None:
-                    out.append(Reading(tr, addr, p, True, [], "flux", 1.0, ctr))
+                    if off and self.rng.random() < 0.004 * abs(off):      # off-track: weaker signal
+                        out.append(Reading(tr, addr, p, False, sorted(self.rng.sample(range(BLOCK_BYTES), 2)),
+                                           "flux", 0.8, ctr))
+                    else:
+                        out.append(Reading(tr, addr, p, True, [], "flux", 1.0, ctr))
                     continue
                 zi, z = dmg
                 sev = z.severity * (1.1 if reverse_read else 1.0)
+                best = z.best_offset.get(tr, 0) + (self.write_offset if zi >= 0 else 0)
+                if off == best and best != 0:
+                    sev -= 0.22                                 # head moved onto the better part of the track
+                else:
+                    sev += 0.06 * abs(off - best)
                 core_n = int(max(0.0, sev - 0.45) * 12)                       # truly lost bytes
                 key = (zi, tr, addr)
                 core = self.cores.setdefault(key, sorted(self.rng.sample(range(BLOCK_BYTES), 12)))[:core_n]

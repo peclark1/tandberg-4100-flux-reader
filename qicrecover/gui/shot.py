@@ -3,8 +3,8 @@
 Set SHOT_DARK=1 for a dark palette."""
 import os
 
-from PySide6.QtCore import QTimer
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtCore import QPoint, QTimer
+from PySide6.QtGui import QColor, QPainter, QPalette
 from PySide6.QtWidgets import QApplication
 
 
@@ -28,8 +28,28 @@ def drive_screenshot(w, prefix):
     w.resize(1600, 1000)
 
     def shot(name):
-        w.grab().save(f"{prefix}_{name}.png")
+        img = w.grab()
+        for tip in QApplication.topLevelWidgets():          # paint a visible tooltip into the shot
+            if tip.metaObject().className() == "QTipLabel" and tip.isVisible():
+                p = QPainter(img)
+                p.drawPixmap(w.mapFromGlobal(tip.pos()), tip.grab())
+                p.end()
+        img.save(f"{prefix}_{name}.png")
         print("saved", f"{prefix}_{name}.png", flush=True)
+
+    def hover(then):
+        """Hover the worst block of the largest region with still-bad blocks, then shoot."""
+        regs = [r for r in (w.map.data or {}).get("regions", []) if r["unrecovered"]] or \
+            (w.map.data or {}).get("regions", [])
+        if not regs:
+            return then()
+        r = max(regs, key=lambda r: r["unrecovered"])
+        x = (w.map._x(r["start"]) + w.map._x(r["end"])) / 2
+        y = w.map._row_y(r["track"]) + w.map._rows()[0] / 2
+        rng = w.map._blocks_at(r["track"], x)
+        gp = w.map.mapToGlobal(QPoint(int(x), int(y))) + QPoint(12, 12)
+        w.on_hover_blocks(r["track"], rng[0], rng[1], gp)
+        QTimer.singleShot(700, then)
 
     def when(cond, then, every=100):
         if cond():
@@ -80,8 +100,42 @@ def drive_screenshot(w, prefix):
 
     def step_export():
         shot("7_rereads_done")
+        hover(lambda: (shot("7b_hover"), step_export2()))
+
+    def step_export2():
         w.on_next()
         w.run_action("export")
         when(idle, lambda: QTimer.singleShot(400, lambda: (shot("8_export"), QApplication.instance().quit())))
 
-    when(lambda: w.conn.is_connected() and w.summary, lambda: QTimer.singleShot(300, step_setup))
+    # ---- slip scenario: SHOT_SCENARIO=slip with --sim-slip-after N
+    def slip_setup():
+        w.wp_check.setChecked(True)
+        w.do_setup()
+        when(idle, lambda: QTimer.singleShot(400, slip_survey))
+
+    def slip_survey():
+        w.on_next()
+        w.run_action("survey")
+        when(lambda: idle() and w.summary.get("slip_lock"), lambda: QTimer.singleShot(600, slip_stopped))
+
+    def slip_stopped():
+        shot("slip_1_safety_stop")
+        jogs = {"n": 0}
+
+        def one():
+            if jogs["n"] >= 6:
+                return QTimer.singleShot(400, lambda: (shot("slip_2_after_jogs"), slip_retry()))
+            w.manual.length.setCurrentIndex(3)
+            w.manual.jog("reverse" if jogs["n"] % 2 == 0 else "forward")
+            jogs["n"] += 1
+            when(idle, lambda: QTimer.singleShot(150, one))
+        one()
+
+    def slip_retry():
+        w.manual.retry_btn.click()
+        when(lambda: idle() and w.summary.get("survey_complete"),
+             lambda: QTimer.singleShot(600, lambda: hover(lambda: (shot("slip_3_resumed_hover"),
+                                                                   QApplication.instance().quit()))))
+
+    start = slip_setup if os.environ.get("SHOT_SCENARIO") == "slip" else step_setup
+    when(lambda: w.conn.is_connected() and w.summary, lambda: QTimer.singleShot(300, start))

@@ -16,6 +16,7 @@ MIN_ROW = 9
 
 class TapeMap(QWidget):
     regionSelected = Signal(dict)
+    hoverBlocks = Signal(int, int, int, object)     # track, first addr, last addr, global position
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -177,21 +178,39 @@ class TapeMap(QWidget):
                 return r
         return None
 
+    def _blocks_at(self, track, x):
+        """Block address range under one pixel column of a track row (None outside the data area)."""
+        c = self.data["cartridge"]
+        cpb = c["counts_per_block"]
+        p0, p1 = self._pos_of_x(x - 0.5), self._pos_of_x(x + 0.5)
+        if track % 2 == 0:
+            a0, a1 = (p0 - c["lead_in"]) / cpb, (p1 - c["lead_in"]) / cpb
+        else:
+            top = c["track_length"] - c["lead_in"]
+            a0, a1 = (top - p1) / cpb - 1, (top - p0) / cpb - 1
+        a0, a1 = int(max(0, a0)), int(min(c["blocks_per_track"] - 1, a1))
+        return (a0, max(a0, a1)) if a1 >= 0 and a0 < c["blocks_per_track"] else None
+
     def mouseMoveEvent(self, ev):
         if not self.data:
             return
         pt = ev.position()
-        r = self._region_at(pt)
-        if r:
-            QToolTip.showText(ev.globalPosition().toPoint(),
-                              f"Region {r['id']} - track {r['track']}\nblocks {r['first_addr']}-{r['last_addr']}"
-                              f" ({r['blocks']}), unrecovered {r['unrecovered']}\nre-read attempts {r['passes']} of "
-                              f"{r['budget']}, passed over {r.get('wear', 0)} times", self)
-            return
         t = int((pt.y() - TOP) // self._rows()[1])
-        if 0 <= t < len(self.data["rows"]) and pt.x() >= LEFT:
-            QToolTip.showText(ev.globalPosition().toPoint(),
-                              f"track {t}, position {self._pos_of_x(pt.x()):.0f}", self)
+        if not (0 <= t < len(self.data["rows"])) or pt.x() < LEFT or (pt.y() - TOP) % self._rows()[1] > \
+                self._rows()[0] + 2:
+            QToolTip.hideText()
+            return
+        rng = self._blocks_at(t, pt.x())
+        if rng is None:
+            QToolTip.showText(ev.globalPosition().toPoint(), f"Track {t}: leader / end zone, no blocks here", self)
+            return
+        self.hoverBlocks.emit(t, rng[0], rng[1], ev.globalPosition().toPoint())
+
+    def region_for(self, track, addr):
+        for r in (self.data or {}).get("regions", []):
+            if r["track"] == track and r["first_addr"] <= addr <= r["last_addr"]:
+                return r
+        return None
 
     def mousePressEvent(self, ev):
         r = self._region_at(ev.position())

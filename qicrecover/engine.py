@@ -40,7 +40,10 @@ class Settings:
     runup_counts: float = 250.0       # approach distance before a region
     margin_counts: float = 120.0      # distance carried past a region
     end_zone_counts: float = 600.0    # no turnarounds this close to BOT/EOT
-    slip_limit_counts: float = 60.0   # tolerated drift of counter vs tape over one pass
+    slip_limit_counts: float = 20.0   # drift of counter vs tape always tolerated
+    slip_limit_frac: float = 0.02     # ...plus this fraction of the distance travelled in the pass
+    vary_head_offset: bool = True     # try small head offsets on later re-read attempts (if the drive can)
+    jog_max_s: float = 2.0            # longest single manual jog
     region_gap_counts: float = 40.0   # bad blocks closer than this form one region
     multipass_max_shared: int = 2     # bytes lost in every reading that the CRC search can still resolve
     poll_s: float = 0.25
@@ -89,6 +92,9 @@ class Engine:
         self.last_motion_end = None
         self.last_direction = None
         self.pass_count = 0
+        self.slip_lock = None          # reason text while a slip safety stop is active
+        self.interrupted = None        # "survey" / "run_plan" - what Retry will resume
+        self.db_lock = threading.Lock()
         self.ctx = None
         self.act = {"event": "activity", "phase": "idle", "headline": "Idle", "sub": ""}
         self.motion_log = open(os.path.join(project_dir, "motion.log"), "a")
@@ -101,12 +107,17 @@ class Engine:
                   " start_pos real, end_pos real, t0 real, t1 real, capture text, result text, note text)")
         c.execute("create table if not exists readings(pass_id int, track int, addr int, pos real, ok int,"
                   " bad text, source text)")
+        cols = [r[1] for r in c.execute("pragma table_info(passes)")]
+        if "head_offset" not in cols:
+            c.execute("alter table passes add column head_offset int default 0")
+        c.execute("create index if not exists readings_block on readings(track, addr)")
         c.commit()
 
     def _save(self):
         meta = {"state": self.state, "cartridge": self.cart.to_dict() if self.cart else None,
                 "settings": asdict(self.s), "track_done": sorted(self.track_done),
                 "track_blank": sorted(self.track_blank), "plan": self.plan,
+                "slip_lock": self.slip_lock, "interrupted": self.interrupted,
                 "regions": [asdict(r) for r in self.regions]}
         with open(os.path.join(self.dir, "project.json"), "w") as f:
             json.dump(meta, f, indent=1)
@@ -122,6 +133,8 @@ class Engine:
         self.track_done = set(meta.get("track_done", []))
         self.track_blank = set(meta.get("track_blank", []))
         self.plan = meta.get("plan", [])
+        self.slip_lock = meta.get("slip_lock")
+        self.interrupted = meta.get("interrupted")
         self.regions = [Region(**r) for r in meta.get("regions", [])]
         for (track, addr, ok, bad, src) in self.db.execute("select track, addr, ok, bad, source from readings"):
             self._merge(track, addr, bool(ok), json.loads(bad), src)
@@ -225,10 +238,31 @@ class Engine:
             self._set_state("ready")
             return {"cartridge": self.cart.to_dict(), "info": info}
 
+    def _check_slip_lock(self):
+        if self.slip_lock:
+            raise Interlock("tape-slip safety stop is active: take up the slack with the jog buttons, then use "
+                            "Retry")
+
+    def _interlocked(self, what, e):
+        """Common handling of a safety stop inside survey / run_plan."""
+        self.interrupted = what
+        msg = str(e)
+        if "slip" in msg:
+            self.slip_lock = msg
+            sub = (msg + ". The tape is probably loose in the cartridge. Use the slow jog buttons to take up "
+                   "the slack, then Retry.")
+        else:
+            sub = msg + ". Check the analyzer, then Retry."
+        self.log(f"safety stop: {msg}", "error")
+        self._set_state("paused", msg)
+        self._activity("interlock", "Safety stop", sub)
+
     def survey(self, tracks: Optional[List[int]] = None):
         """One non-stop pass per track, in the track's own direction, end to end."""
         self._need_cart()
+        self._check_slip_lock()
         self.stop_flag.clear()
+        self.interrupted = None
         todo = tracks if tracks is not None else [t for t in range(self.cart.tracks)
                                                   if t not in self.track_done and t not in self.track_blank]
         try:
@@ -266,8 +300,11 @@ class Engine:
                            f"{s['blocks']['bad']:,} bad blocks in {s['regions']} damaged regions")
         except Stopped:
             self.log("survey stopped by user", "warn")
+            self.interrupted = "survey"
             self._set_state("paused")
             self._activity("stopped", "Stopped", "Tape stopped. Start the survey again to continue.")
+        except Interlock as e:
+            self._interlocked("survey", e)
         return self.summary()
 
     def build_map(self):
@@ -301,7 +338,9 @@ class Engine:
     def _wear_over(self, track, start, end):
         """Passes recorded so far whose travel covered this stretch of the track."""
         n = 0
-        for (p0, p1) in self.db.execute("select start_pos, end_pos from passes where track=?", (track,)):
+        with self.db_lock:
+            rows = self.db.execute("select start_pos, end_pos from passes where track=?", (track,)).fetchall()
+        for (p0, p1) in rows:
             if p0 is not None and p1 is not None and min(p0, p1) <= start and max(p0, p1) >= end:
                 n += 1
         return n
@@ -312,21 +351,32 @@ class Engine:
         if budget is not None:
             self.s.wear_budget = budget
         self.build_map()
+        offsets = self.offset_sequence()
         plan = []
         for r in self.regions:
             r.budget = self.s.wear_budget
             left = r.budget - r.passes
             for k in range(max(0, left)):
-                d = REVERSE if (k % 2 == 0) == (self.cart.direction(r.track) == FORWARD) else FORWARD
-                plan.append({"region": r.id, "track": r.track, "direction": d,
+                n = r.passes + k                                    # attempt index for this region
+                d = REVERSE if (n % 2 == 0) == (self.cart.direction(r.track) == FORWARD) else FORWARD
+                plan.append({"region": r.id, "track": r.track, "direction": d, "offset": offsets[n % len(offsets)],
                              "start": r.start, "end": r.end, "status": "pending"})
         self.plan = plan
         self._set_state("planned")
         return plan
 
+    def offset_sequence(self):
+        """Head offsets (in head steps) for successive re-read attempts: centre first, then either side."""
+        lim = int(self.b.capabilities().get("head_offset_steps", 0))
+        if not self.s.vary_head_offset or lim <= 0:
+            return [0]
+        return [o for o in (0, 1, -1, 2, -2) if abs(o) <= lim]
+
     def run_plan(self):
         self._need_cart()
+        self._check_slip_lock()
         self.stop_flag.clear()
+        self.interrupted = None
         try:
             for i, step in enumerate(self.plan):
                 self._check_stop()
@@ -340,11 +390,14 @@ class Engine:
                     step["status"] = "skipped (wear budget used)"
                     continue
                 self._set_state("rereading", f"step {i + 1}/{len(self.plan)}: region {r.id} on track {r.track}")
+                off = step.get("offset", 0)
                 self._activity("reread",
                                f"Region {r.id}, track {r.track}: attempt {r.passes + 1} of {r.budget}",
-                               f"Blocks {min(r.addrs):,}-{max(r.addrs):,}, {self._unrecovered(r)} still bad, "
-                               f"reading {step['direction']}", done=i + 1, total=len(self.plan))
-                self._reread(r, step["direction"], attempt=r.passes + 1)
+                               f"Blocks {min(r.addrs):,}-{max(r.addrs):,}, {self._unrecovered(r)} still bad. "
+                               f"Reading {step['direction']}, head " +
+                               (f"offset {off:+d} step{'s' if abs(off) > 1 else ''}" if off else "on track centre"),
+                               done=i + 1, total=len(self.plan))
+                self._reread(r, step["direction"], attempt=r.passes + 1, offset=off)
                 step["status"] = "done"
                 self._save()
             self.build_map()
@@ -355,15 +408,110 @@ class Engine:
                            done=len(self.plan), total=len(self.plan))
         except Stopped:
             self.log("re-read stopped by user", "warn")
+            self.interrupted = "run_plan"
             self._set_state("paused")
             self._activity("stopped", "Stopped", "Tape stopped. Run plan again to continue where it left off.")
         except Interlock as e:
-            self.log(f"interlock: {e}", "error")
-            self._set_state("paused", str(e))
-            self._activity("interlock", "Safety stop", str(e))
+            self._interlocked("run_plan", e)
         return self.summary()
 
-    def _reread(self, r: Region, direction, attempt=1):
+    # ------------------------------------------------------------------ manual control
+    def jog(self, direction: str, seconds: float = 0.5):
+        """Short manual motion, slow if the drive can, e.g. to take up slack after a slip safety stop.
+        The capture runs during the jog too (nothing moves without it); jog captures are kept, not decoded."""
+        self._need_cart()
+        caps = self.b.capabilities()
+        if not caps.get("jog"):
+            raise Interlock("this drive backend has no manual jog")
+        if direction not in (FORWARD, REVERSE):
+            raise Interlock("direction must be forward or reverse")
+        seconds = max(0.1, min(self.s.jog_max_s, float(seconds)))
+        with self.lock:
+            track = self.b.track()
+            cap = os.path.join(self.dir, "passes", f"jog_{time.strftime('%Y%m%d-%H%M%S')}_{direction}.cap")
+            self.b.start_capture(cap)
+            if not self.b.capture_alive():
+                raise Interlock("capture is not running - tape not moved")
+            p0 = self.b.position()
+            speed = "slow" if caps.get("slow_jog") else "normal speed"
+            self._motion("jog", direction=direction, seconds=seconds, pos=p0, speed=speed)
+            self._activity("manual", f"Manual jog {direction}", f"{seconds:g} s at {speed}")
+            try:
+                self.b.jog(direction, seconds)
+            finally:
+                self.b.stop()
+                p1 = self.b.position()
+                self.b.stop_capture()
+                self.last_motion_end = self.b.now()
+                self.last_direction = direction
+                self._motion("stop", pos=p1, why="jog done")
+                self.emit({"event": "head", "track": track, "pos": p1, "direction": None})
+        moved = p1 - p0
+        if abs(moved) < 1:
+            self.log("jog: the tape did not move - probably at the end of the tape; try the other direction",
+                     "warn")
+        self.log(f"jog {direction} {seconds:g} s ({speed}): counter moved {moved:+.0f}, now at {p1:.0f}")
+        self._activity("manual", "Manual control", f"Jogged {direction} {seconds:g} s; counter now {p1:,.0f}. "
+                       + ("When the slack is taken up, press Retry." if self.slip_lock else ""))
+        return {"moved": moved, "position": p1}
+
+    def retry(self, rezero: bool = True):
+        """Clear a safety stop and resume what was interrupted. With rezero, first wind back to BOT on the
+        current track so the position counter is re-referenced (it reads -120 at BOT)."""
+        self._need_cart()
+        what = self.interrupted
+        if what not in ("survey", "run_plan"):
+            raise Interlock("nothing to retry")
+        self.slip_lock = None
+        self.stop_flag.clear()
+        self.log(f"retry: resuming {what}" + (" after re-zeroing at BOT" if rezero else ""))
+        if rezero:
+            try:
+                t = self.b.track()
+                self.ctx = {"kind": "position"}
+                self._activity("position", "Re-zeroing the position counter",
+                               "Winding back to the start of the tape (BOT) on the current track")
+                self._pass("position", t, REVERSE, None, None, reason="re-zero counter at BOT")
+            except Stopped:
+                self.interrupted = what
+                self._set_state("paused")
+                self._activity("stopped", "Stopped", "Tape stopped during re-zero.")
+                return self.summary()
+            except Interlock as e:
+                self._interlocked(what, e)
+                return self.summary()
+        return getattr(self, what)()
+
+    def block_info(self, track: int, addr: int, addr_to: Optional[int] = None):
+        """Read history of one block (or the worst block of a small range) for the map tooltip."""
+        a0, a1 = sorted((int(addr), int(addr if addr_to is None else addr_to)))
+        snap = self._snapshot()
+        rank = {BAD: 4, RECOVERED: 3, GOOD: 2, UNREAD: 1}
+        counts = {}
+        best, best_rank = a0, -1
+        for a in range(a0, a1 + 1):
+            st = snap.get((track, a), UNREAD)
+            counts[STATE_NAMES[st]] = counts.get(STATE_NAMES[st], 0) + 1
+            if rank.get(st, 0) > best_rank:
+                best, best_rank = a, rank.get(st, 0)
+        with self.blocks_lock:
+            b = self.blocks.get((track, best))
+            state = STATE_NAMES[b["state"]] if b else ("blank" if track in self.track_blank else "unread")
+            src = b.get("src") if b else None
+            missing = len(set.intersection(*b["fails"])) if b and b["fails"] and b["state"] == BAD else 0
+        with self.db_lock:
+            rows = self.db.execute(
+                "select r.pass_id, p.kind, p.direction, coalesce(p.head_offset, 0), r.ok, r.bad, r.source "
+                "from readings r join passes p on p.id = r.pass_id where r.track=? and r.addr=? "
+                "order by r.pass_id", (track, best)).fetchall()
+        reads = [{"pass": pid, "kind": k, "direction": d, "offset": off, "ok": bool(ok),
+                  "bad": len(json.loads(bad)), "source": srcr} for pid, k, d, off, ok, bad, srcr in rows]
+        region = next((r.id for r in self.regions if r.track == track and best in r.addrs), None)
+        return {"track": track, "addr": best, "range": [a0, a1], "range_counts": counts, "state": state,
+                "src": src, "missing": missing, "total": self.cart.block_bytes if self.cart else 512,
+                "reads": reads, "region": region}
+
+    def _reread(self, r: Region, direction, attempt=1, offset=0):
         """Approach from a run-up outside the region, pass through, carry on past it."""
         L = self.cart.track_length
         lo = max(self.s.end_zone_counts, r.start - self.s.runup_counts)
@@ -376,10 +524,11 @@ class Engine:
             self._pass("position", r.track, to_dir, None, stage, reason=f"approach region {r.id}")
         before = self._snapshot()
         self.ctx = {"kind": "reread", "region": r, "strip": [stage, finish]}
-        self._pass("reread", r.track, direction, None, finish, reason=f"re-read region {r.id}", region=r)
-        self._block_results(r, before, attempt, direction)
+        self._pass("reread", r.track, direction, None, finish, reason=f"re-read region {r.id}", region=r,
+                   offset=offset)
+        self._block_results(r, before, attempt, direction, offset)
 
-    def _block_results(self, r: Region, before, attempt, direction):
+    def _block_results(self, r: Region, before, attempt, direction, offset=0):
         """Per-block outcome of one re-read attempt, in the order the head met them."""
         rising = direction == self.cart.direction(r.track)
         items = []
@@ -393,6 +542,8 @@ class Engine:
                 if st in (GOOD, RECOVERED):
                     how = {"multipass": f"combined {len(b['fails'])} damaged reads",
                            "dpll-retry": "tracking-PLL retry", "flux": "clean read"}.get(b.get("src"), b.get("src"))
+                    if offset:
+                        how = f"head offset {offset:+d}, {how}"
                     items.append({"kind": "block", "track": r.track, "addr": a, "attempt": attempt,
                                   "ok": True, "text": f"Block {a:,}: recovered on attempt {attempt} ({how})"})
                 else:
@@ -401,7 +552,8 @@ class Engine:
                     items.append({"kind": "block", "track": r.track, "addr": a, "attempt": attempt, "ok": False,
                                   "missing": missing, "total": self.cart.block_bytes,
                                   "text": f"Block {a:,}: {missing} of {self.cart.block_bytes} bytes still "
-                                          f"failing after attempt {attempt}"})
+                                          f"failing after attempt {attempt}" +
+                                          (f" (head offset {offset:+d})" if offset else "")})
         if items:
             self.emit({"event": "results", "items": items})
 
@@ -414,10 +566,10 @@ class Engine:
         return {"report": rep, "summary": s}
 
     # ------------------------------------------------------------------ the one place the tape moves
-    def _pass(self, kind, track, direction, start, end, reason, region: Optional[Region] = None):
+    def _pass(self, kind, track, direction, start, end, reason, region: Optional[Region] = None, offset=0):
         with self.lock:
             self._rest_if_needed(direction)
-            self.b.seek_track(track)
+            self.b.seek_track(track, offset) if offset else self.b.seek_track(track)
             self.pass_count += 1
             pid = self.pass_count
             cap = os.path.join(self.dir, "passes", f"pass{pid:04d}_{kind}_t{track}_{direction}.cap")
@@ -425,7 +577,8 @@ class Engine:
             if not self.b.capture_alive():
                 raise Interlock("capture is not running - tape not moved")
             p0, t0 = self.b.position(), self.b.now()
-            self._motion("start", pass_id=pid, kind=kind, track=track, direction=direction, pos=p0, reason=reason)
+            self._motion("start", pass_id=pid, kind=kind, track=track, direction=direction, pos=p0, reason=reason,
+                         head_offset=offset)
             ended = "end of tape"
             try:
                 self.b.move(direction)
@@ -466,13 +619,15 @@ class Engine:
             rds = self.b.readings(cap)
             for rd in rds:
                 self._merge(rd.track, rd.addr, rd.ok, rd.bad_bytes, rd.source)
-            self.db.execute("insert into passes values(?,?,?,?,?,?,?,?,?,?,?)",
-                            (pid, kind, track, direction, p0, p1, t0, self.b.now(), cap,
-                             json.dumps({"readings": len(rds), "ok": sum(r.ok for r in rds)}), reason))
-            self.db.executemany("insert into readings values(?,?,?,?,?,?,?)",
-                                [(pid, r.track, r.addr, r.position, int(r.ok), json.dumps(r.bad_bytes), r.source)
-                                 for r in rds])
-            self.db.commit()
+            with self.db_lock:
+                self.db.execute("insert into passes(id, kind, track, direction, start_pos, end_pos, t0, t1, capture,"
+                                " result, note, head_offset) values(?,?,?,?,?,?,?,?,?,?,?,?)",
+                                (pid, kind, track, direction, p0, p1, t0, self.b.now(), cap,
+                                 json.dumps({"readings": len(rds), "ok": sum(r.ok for r in rds)}), reason, offset))
+                self.db.executemany("insert into readings values(?,?,?,?,?,?,?)",
+                                    [(pid, r.track, r.addr, r.position, int(r.ok), json.dumps(r.bad_bytes),
+                                      r.source) for r in rds])
+                self.db.commit()
             if region is not None:
                 region.passes += 1
             for rr in self.regions:
@@ -513,9 +668,13 @@ class Engine:
             return
         res = [c - self.cart.block_position(track, a) for a, c in pts]
         drift = abs(res[-1] - res[0])
-        if drift > self.s.slip_limit_counts:
-            self.log(f"tape slip suspected: counter drifted {drift:.0f} counts against the blocks", "error")
-            raise Interlock(f"tape slip suspected ({drift:.0f} counts) - rest and inspect the cartridge")
+        span = abs(self.cart.block_position(track, pts[-1][0]) - self.cart.block_position(track, pts[0][0]))
+        limit = self.s.slip_limit_counts + self.s.slip_limit_frac * span
+        if drift > limit:
+            self.log(f"tape slip suspected: counter drifted {drift:.0f} counts against the blocks over "
+                     f"{span:.0f} counts of tape (limit {limit:.0f})", "error")
+            raise Interlock(f"tape slip suspected: counter drifted {drift:.0f} counts over {span:.0f} counts of "
+                            "tape")
 
     # ------------------------------------------------------------------ queries
     def _need_cart(self):
@@ -541,6 +700,8 @@ class Engine:
                 "tracks_done": sorted(self.track_done), "tracks_blank": sorted(self.track_blank),
                 "regions": len(self.regions),
                 "has_cartridge": self.cart is not None,
+                "slip_lock": self.slip_lock, "interrupted": self.interrupted,
+                "capabilities": self.b.capabilities(),
                 "survey_complete": bool(self.cart) and all(t in self.track_done or t in self.track_blank
                                                            for t in range(self.cart.tracks)),
                 "plan_total": len(self.plan),

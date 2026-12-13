@@ -46,6 +46,51 @@ plus an outer-wrap zone near the end and a few single-track defects.*
 *After the plan (wear budget 2): most damaged blocks were recovered (blue); the worst of the brake-band zone is
 still bad once its budget is used up, and the feed says how many bytes of each block are still failing.*
 
+## Head offset, slip safety stop, manual jog, block history
+
+**Head offset.** When the drive can do it, later re-read attempts move the head slightly off the track centre:
+attempt 1 is centred, then +1, −1, +2, −2 steps, alternating direction as before (plan option "Vary the head
+position"). An offset helps when the tape was written by a drive whose head sat slightly off, or when a defect
+sits near one edge of the track. It does not help with damage across the whole tape width, such as the
+brake-band zone. Status: the **simulator** supports ±2 steps. The **real drive** does not support it yet: it
+needs the head-step routine worked out (service commands $43/$44 and the seek at $7ACF) and its step size
+measured against the QIC-120 track pitch. Until then the real backend reports no offset capability and the
+plan varies only direction.
+
+**Tape-slip safety stop.** After every pass the engine compares the drive's position counter with where the
+decoded blocks actually are on the tape. If the counter drifts by more than 20 counts plus 2 % of the distance
+travelled, the capstan is moving more than the tape: the tape is slipping, usually because it is loose in the
+cartridge. The engine then:
+- stops and **locks automatic reading** (Survey and Run plan are refused);
+- keeps the blocks already decoded (they are CRC-checked, so they are still good);
+- leaves the interrupted step unfinished so Retry can resume it.
+
+The other safety stop is the capture dying while the tape moves; that one needs only Retry.
+
+**Manual tape control** (under the activity panel):
+- **Jog reverse / Jog forward**, 0.25 to 2 s per press, slow (about a third of read speed) when the drive
+  supports it. Use them to take up the slack while watching the reels through the cartridge window.
+- The capture runs during every jog (nothing moves without it).
+- Then **Retry**: optionally re-zero the position counter first by winding back to BOT on the current track (the
+  counter reads −120 at BOT), then resume the interrupted survey or re-reads.
+
+Status: on the **real drive** the slip check is not active yet. It needs the position counter recorded during
+motion (live polling of $3563), which is still on the roadmap. Jog runs at normal speed until a slower speed
+index is tested, so the GUI warns to keep presses short.
+
+**Block history on hover.** Hovering a track shows the block under the cursor and its state. For a bad block it
+shows how many bytes are still failing, plus the region it belongs to. It also lists every read of that block:
+pass, survey / position / re-read, direction, head offset, and the result (OK and how, or how many bytes were
+bad). When one pixel covers several blocks, it shows the worst one and the counts for the rest.
+
+![Tape-slip safety stop (simulated)](recovery-app/slip-safety-stop.png)
+
+*Simulated slip (`--sim-slip-after 4`): automatic reading is locked; jog and retry are offered.*
+
+![Block history on hover (simulated, tape written one step off-track)](recovery-app/hover.png)
+
+*Hovering a brake-band block: five reads, including a re-read with head offset +1, still 3 bytes missing.*
+
 ## Running it
 
 ```bash
@@ -53,6 +98,8 @@ python3 -m venv ~/venvs/qicrecover && . ~/venvs/qicrecover/bin/activate
 pip install -r qicrecover/requirements.txt
 python -m qicrecover.gui --sim                    # simulated drive and cartridge, nothing touches hardware
 python -m qicrecover.gui --sim --speedup 200      # faster simulated time
+python -m qicrecover.gui --sim --sim-slip-after 6 # the tape goes slack after 6 motions (try the jog/retry flow)
+python -m qicrecover.gui --sim --sim-write-offset 1   # tape written one head step off-centre
 python -m qicrecover.gui --real --serial /dev/ttyUSB0 --project ~/qic-projects/cart001   # experimental
 ```
 
