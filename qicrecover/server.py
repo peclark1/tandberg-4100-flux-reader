@@ -25,6 +25,7 @@ class Hub:
         self.lock = threading.Lock()
         self.engine: Engine = engine_factory(self.broadcast)
         self.worker = None
+        self.running = False
 
     def broadcast(self, ev):
         line = (json.dumps(ev) + "\n").encode()
@@ -40,24 +41,30 @@ class Hub:
                 self.clients.discard(c)
 
     def busy(self):
-        return self.worker is not None and self.worker.is_alive()
+        return self.running
 
     def run_action(self, name, args, reply):
+        """Run one long action in a worker thread. 'busy' is cleared before the reply is sent, so a client
+        may send its next action as soon as it sees the reply."""
+        self.running = True
+
         def work():
+            out = None
             try:
-                res = getattr(self.engine, name)(**args)
-                reply({"ok": True, "result": res})
+                out = {"ok": True, "result": getattr(self.engine, name)(**args)}
             except (Interlock, DriveError) as e:
                 self.engine.log(f"{name}: {e}", "error")
-                reply({"ok": False, "error": str(e)})
+                out = {"ok": False, "error": str(e)}
             except Stopped:
-                reply({"ok": False, "error": "stopped"})
+                out = {"ok": False, "error": "stopped"}
             except Exception as e:                     # noqa: BLE001
                 traceback.print_exc()
                 self.engine.log(f"{name} failed: {e}", "error")
-                reply({"ok": False, "error": repr(e)})
+                out = {"ok": False, "error": repr(e)}
             finally:
+                self.running = False
                 self.broadcast({"event": "idle", "summary": self.engine.summary()})
+                reply(out or {"ok": False, "error": "internal error"})
         self.worker = threading.Thread(target=work, daemon=True)
         self.worker.start()
 
@@ -87,6 +94,8 @@ class Handler(socketserver.StreamRequestHandler):
                     reply({"ok": True, "result": {"busy": hub.busy(), "summary": hub.engine.summary(),
                                                   "action": hub.engine.action,
                                                   "settings": hub.engine.s.__dict__}})
+                elif cmd == "activity":
+                    reply({"ok": True, "result": hub.engine.act})
                 elif cmd == "map":
                     reply({"ok": True, "result": hub.engine.map_data()})
                 elif cmd == "settings":

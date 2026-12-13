@@ -31,7 +31,7 @@ def test_survey_map_and_reread_improve():
     e.make_plan(budget=2)
     s2 = e.run_plan()
     assert s2["blocks"]["bad"] < s1["blocks"]["bad"]
-    assert all(r.passes <= r.budget + 2 for r in e.regions)
+    assert all(r.passes <= r.budget for r in e.regions)
     assert not d.moving()
 
 

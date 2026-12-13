@@ -185,8 +185,8 @@ class TapeMap(QWidget):
         if r:
             QToolTip.showText(ev.globalPosition().toPoint(),
                               f"Region {r['id']} - track {r['track']}\nblocks {r['first_addr']}-{r['last_addr']}"
-                              f" ({r['blocks']}), unrecovered {r['unrecovered']}\npasses {r['passes']} of "
-                              f"budget {r['budget']}", self)
+                              f" ({r['blocks']}), unrecovered {r['unrecovered']}\nre-read attempts {r['passes']} of "
+                              f"{r['budget']}, passed over {r.get('wear', 0)} times", self)
             return
         t = int((pt.y() - TOP) // self._rows()[1])
         if 0 <= t < len(self.data["rows"]) and pt.x() >= LEFT:

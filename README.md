@@ -32,11 +32,11 @@ Details: [docs/READ_STRATEGY.md](docs/READ_STRATEGY.md).
 
 ## Guided recovery application (qicrecover)
 
-![qicrecover damage map](docs/recovery-app/map.png)
+![qicrecover re-reading damaged regions](docs/recovery-app/rereading.png)
 
-A Qt (PySide6) desktop app for Ubuntu, macOS and Windows that walks through the read strategy: setup, a
+A Qt (PySide6) desktop wizard for Ubuntu, macOS and Windows that walks through the read strategy: setup, a
 non-stop survey of every track, a damage map, a re-read plan within a wear budget, and gentle re-reads with rest
-periods. A built-in **simulated drive** behaves like the real TDC 4100, so the app can be used and developed
+periods, with a live activity panel showing each attempt and per-block results. A built-in **simulated drive** behaves like the real TDC 4100, so the app can be used and developed
 without hardware: `python -m qicrecover.gui --sim`. Details: [docs/RECOVERY_APP.md](docs/RECOVERY_APP.md).
 
 ## Rear service header pinout

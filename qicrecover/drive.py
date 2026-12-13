@@ -15,6 +15,7 @@ class Cartridge:
     track_length: int           # physical length in position counts (BOT..EOT)
     lead_in: int                # counts from BOT to the first block of a forward track
     counts_per_block: float     # ~2.7 on QIC-120 (measured)
+    block_bytes: int = 512      # data bytes per block (1024 on QIC-525)
 
     def direction(self, track: int) -> str:
         return FORWARD if track % 2 == 0 else REVERSE

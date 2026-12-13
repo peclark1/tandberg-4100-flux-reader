@@ -10,15 +10,41 @@ Platforms: Ubuntu (Wayland) first, macOS and Windows. GUI toolkit: **Qt 6 via Py
 `tests/test_recover_engine.py`). The real-drive backend (`qicrecover/real.py`) is **experimental and untested on
 hardware**: it can only survey track 0, because head seeking to other tracks over the service port is not done yet.
 
+The GUI is a six-step wizard: **Setup → Survey pass → Damage map → Re-read plan → Gentle re-reads → Export**.
+Each step explains what will happen and has one main button. **Next** lights up only when that step is
+finished, and later steps stay locked until then. Finished steps (✓) can be revisited with Back or by clicking
+them. The large **activity panel** shows what the engine is doing right now. It has:
+- a phase badge (SURVEY, POSITIONING, RE-READ, RESTING, DECODING, DONE, STOPPED, SAFETY STOP);
+- a headline such as "Region 9, track 3: attempt 1 of 2" and a live line such as "Run-up: 107 blocks before
+  the damaged area" or "Now attempting recovery of block 2,218";
+- a strip for the current attempt (run-up → damaged blocks → run-out, with the head moving along it), the
+  rest countdown and overall progress;
+- a results feed (newest first): one line per track during the survey, and one line per damaged block after
+  each re-read attempt, e.g. "Block 2,216: recovered on attempt 1 (combined 2 damaged reads)" or
+  "Block 2,219: 4 of 512 bytes still failing after attempt 2".
+
+At 90 ips a block passes the head in about 5 ms, so a damaged region goes by in a fraction of a second, and
+blocks are decoded after each pass, from the capture. The strip shows the head crossing the region live; the
+per-block results arrive as soon as the pass is decoded. "Bytes still failing" are the bytes lost in every
+read so far, which is what multipass repair cannot fill in.
+
+![Survey running (simulated drive)](recovery-app/survey.png)
+
+*Survey: one continuous pass per track, then a rest before the next track (which runs the other way).*
+
 ![Damage map after the survey (simulated drive)](recovery-app/map.png)
 
 *After the survey: the brake-band zone shows as a column of damage near the start of the tape on every track,
 plus an outer-wrap zone near the end and a few single-track defects.*
 
+![Re-read in progress (simulated drive)](recovery-app/rereading.png)
+
+*During the re-reads: the attempt strip, the plan progress and the per-block results.*
+
 ![After gentle re-reads (simulated drive)](recovery-app/after-rereads.png)
 
-*After the re-read plan (wear budget 2): most damaged blocks were recovered (blue); the worst of the brake-band
-zone is still bad once its budget is used up.*
+*After the plan (wear budget 2): most damaged blocks were recovered (blue); the worst of the brake-band zone is
+still bad once its budget is used up, and the feed says how many bytes of each block are still failing.*
 
 ## Running it
 
@@ -129,17 +155,25 @@ JSON objects, one per line, over `127.0.0.1` (works the same on Linux, macOS, Wi
 Requests `{"id": 7, "cmd": "survey", "args": {...}}` → replies `{"id": 7, "ok": true, "result": ...}`.
 Every message from the engine is broadcast to all clients; replies are `{"event": "reply", "id": 7, "ok": true,
 "result": ...}`. Commands: `setup {write_protected}`, `survey {tracks?}`, `make_plan {budget?}`, `run_plan`,
-`export` (long-running, one at a time), and `status`, `map`, `settings {...}`, `stop`, `shutdown` (immediate).
-Events: `state`, `log`, `head` (track, position, direction), `motion` (start/stop with reason), `pass`, `rest`
-(seconds left), `map`, `idle`. If the last client disconnects while the tape is moving, the engine stops it.
+`export` (long-running, one at a time), and `status`, `map`, `activity`, `settings {...}`, `stop`, `shutdown` (immediate).
+Events: `state`, `log`, `activity` (phase, headline, sub-line, progress), `head` (track, position, direction,
+block address, a plain-language detail line, and during re-reads the run-up/region/run-out strip), `detail`
+(e.g. "decoding the capture"), `results` (per-track survey lines, per-block re-read outcomes with bytes still
+failing), `motion`, `pass`, `rest` (seconds left and why), `map`, `idle`. The server clears its busy flag before
+it sends an action's reply, so the next action can be sent at once. If the last client disconnects while the tape is moving, the engine stops it.
 
 ## GUI (`qicrecover/gui`)
-- **Workflow panel** (left): Setup, Survey, Map, Plan, Re-read, Export with status and the action button for
-  the current step.
+- **Wizard steps** (left): ✓ done, ▶ current, later steps locked until the current one is finished.
+- **Wizard page** (below the map): "Step n of 6", what the step does, its main button, its result, and
+  Back / Next (Next is highlighted when the step is done; on the re-read step it offers "Skip remaining
+  re-reads" with a confirmation).
+- **Activity panel** (beside the wizard page): phase badge, headline, live detail line, attempt strip, rest
+  countdown, overall progress, results feed and session tally.
 - **Tape map** (centre): tracks as rows, physical position as columns; each block coloured by state
-  (unread, good, recovered by PLL/multipass, bad); damage regions outlined with pass counts; live head
+  (unread, good, recovered by PLL/multipass, bad); damage regions outlined; live head
   cursor; hover for details; click a region to select it.
-- **Details** (right): selected region — blocks, passes so far, budget, readings.
+- **Details** (right): cartridge, block counts, selected region (blocks, still bad, re-read attempts against
+  the wear budget, and how many times the tape has passed over it in total).
 - **Log** (bottom): engine log and motion log.
 - **STOP** (top right): always visible, always enabled.
 - Launch: `python -m qicrecover.gui --sim` (starts an engine with the simulator) or `--real --serial /dev/ttyUSB0`.
