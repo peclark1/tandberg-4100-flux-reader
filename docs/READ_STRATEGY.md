@@ -77,3 +77,40 @@ these storms on every track.
 2. Poll `$3563` during a forward pass; check position vs block address and bit rate (slip-detection basis).
 3. Speed index 4 and 3 over the same stretch: is RPLSTST still decodable?
 4. Head seek to track 1 via a register call to `$7ACF`; a reverse pass on track 1 (needs data written there).
+
+## Signal quality and head alignment (planned, 2026-12-13)
+
+**What the current capture can tell us.** Pin 5 (RPLSTST) and RCLK are digital: the read channel has already
+turned each flux peak into a pulse, so the capture has the *timing* of transitions but no amplitude. Signal
+quality can still be measured from timing, per block and for good blocks too:
+- timing jitter (spread of the tracking PLL's phase error);
+- missing pulses (the channel only emits a pulse when a peak clears its threshold, so a weak signal drops
+  transitions);
+- worst-case timing margin (how close the worst transition came to the edge of its window).
+
+**True amplitude needs an analog tap.** The read chain is discrete (see DESIGN.md): an NE592 video amplifier
+as the read preamp, then TL714C comparators, with AGC/threshold levels set by the MCU through the MC144111 DAC.
+The NE592's differential outputs are pins 4 and 5 (SO-8). Probe points:
+[photos/read_preamp_probe_points.jpg](photos/read_preamp_probe_points.jpg). The first check is to watch them on a
+scope during a service-port forward pass of the scratch tape and see whether the amplitude dips at the
+brake-band damage (blocks ~221-240).
+
+**Head alignment on good tape before a damaged region.** Measure signal quality at several head offsets over
+the good stretch just before a region, then read the region at the best offset. This finds where the written
+track really is (tape written on another drive, or tape wander). It cannot help with damage across the whole
+tape width. Two ways to do it:
+- one short pass per offset over the run-up (simple, but more start/stop cycles), or
+- stepping the head during a single pass through the run-up (gentler on the tape, but it needs the firmware to
+  allow head steps while the tape moves, which is unknown).
+
+**Manual recovery mode.** It opens from any region at any time, not just after the plan. It offers:
+- **Measure alignment**: the sweep above, with a chart of quality against offset;
+- **Re-read**: with a chosen direction, offset, run-up and number of passes.
+
+The same engine interlocks apply, and passes beyond the region's wear budget need an explicit confirmation.
+
+Order of work:
+1. A timing-quality score in qicflux, validated on the existing captures; the same score in the simulator.
+2. On hardware: find the head-step routine, measure the step size, and test stepping while moving.
+3. The manual recovery mode and auto-alignment.
+4. Optionally, an amplitude tap.
