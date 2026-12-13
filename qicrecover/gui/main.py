@@ -745,14 +745,19 @@ class MainWindow(QMainWindow):
                                                                      else "") if rd["ok"] else
                        f"<span style='color:{T.BAD_FG}'>{rd['bad']} bad</span>")
                 off = f"{rd['offset']:+d}" if rd["offset"] else "0"
+                qv = rd.get("quality", -1)
+                qcol = (f"<span style='color:{T.MUTED}'>–</span>" if qv is None or qv < 0 else
+                        f"{qv:.0f}" + (f"<span style='color:{T.BAD_FG}'> ({rd['missing']} miss)</span>"
+                                       if rd.get("missing") else ""))
                 kind = {"reread": "re-read"}.get(rd["kind"], rd["kind"])
                 d = {"forward": "fwd", "reverse": "rev"}.get(rd["direction"], rd["direction"])
-                rows.append(f"<tr><td>{rd['pass']}</td><td>{kind}</td><td>{d}</td><td>{off}</td><td>{res}</td></tr>")
+                rows.append(f"<tr><td>{rd['pass']}</td><td>{kind}</td><td>{d}</td><td>{off}</td><td>{qcol}</td>"
+                            f"<td>{res}</td></tr>")
             th = f"<th align=left style='color:{T.MUTED};font-weight:400'>"
             more = (f"<br><span style='color:{T.MUTED}'>… {len(reads) - 10} earlier reads not shown</span>"
                     if len(reads) > 10 else "")
             lines.append(f"<table cellspacing=3 style=\"font-family:{T.MONO_CSS};font-size:11px\">"
-                         f"<tr>{th}pass</th>{th}kind</th>{th}dir</th>{th}off</th>{th}result</th></tr>"
+                         f"<tr>{th}pass</th>{th}kind</th>{th}dir</th>{th}off</th>{th}quality</th>{th}result</th></tr>"
                          + "".join(rows) + "</table>" + more)
         else:
             lines.append(f"<span style='color:{T.MUTED}'>Not read yet</span>")

@@ -166,10 +166,12 @@ class RealDrive(DriveBackend):
         blocks = decode_capture(open_flux(capture, samplerate=sr, channel=0, edges="rising"), fmt,
                                 capture=capture, reverse=rev, log=lambda *a: None)
         out = []
+        nmax = self.cartridge().blocks_per_track
         for b in blocks:
-            if b.addr < 0:
+            if not 0 <= b.addr < nmax:            # address field itself unreadable: nothing to attach it to
                 continue
             bad = [i for i, m in enumerate(b.mask) if m] if not b.crc_ok else []
             out.append(Reading(track=self.track(), addr=b.addr, position=float("nan"), ok=bool(b.crc_ok),
-                               bad_bytes=bad or ([] if b.crc_ok else list(range(16))), source=b.source))
+                               bad_bytes=bad or ([] if b.crc_ok else list(range(16))), source=b.source,
+                               quality=float(b.quality), missing_pulses=int(b.violations)))
         return out

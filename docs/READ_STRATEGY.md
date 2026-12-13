@@ -109,6 +109,22 @@ tape width. Two ways to do it:
 
 The same engine interlocks apply, and passes beyond the region's wear budget need an explicit confirmation.
 
+**First results (2026-12-13).** qicflux now records per block `err_p99`, `violations` (missing pulses) and
+`quality` = 100 × (0.5 − err_p99)/0.5 − 8 per missing pulse (`qicflux/quality.py`); they are also written to
+`.blocks.jsonl`. On the real captures:
+- **Blocks 230/231 fail because of missing pulses** (10 and 13) in the 11 Dec service-port pass; the rest of
+  their timing is as clean as their neighbours'. The damage is a sharp local defect, not a weak area.
+- **No early warning.** In the 10 Dec whole-tape read the same two blocks scored 36.7 and 35.4 with no missing
+  pulses, the same as their neighbours. The defect appeared between the two reads.
+- **General wear is visible.** On 10 Dec the score is flat along the tape (median 35.7 → 39.2 per 100 blocks).
+  On 11 Dec the first few hundred blocks, the stretch we had read again and again, score lower (29–31),
+  rising to 37 further on.
+- **Only compare captures at the same sample rate.** 16 MHz sampling adds more timing noise than 24 MHz, so the
+  11 Dec pass reads lower overall partly because of the analyzer. Head-alignment sweeps compare offsets
+  within one session, so this does not affect them.
+- **Per-block noise is about ±2.5 points.** An alignment measurement should therefore average a few dozen
+  blocks of run-up per offset.
+
 Order of work:
 1. A timing-quality score in qicflux, validated on the existing captures; the same score in the simulator.
 2. On hardware: find the head-step routine, measure the step size, and test stepping while moving.

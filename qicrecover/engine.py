@@ -120,6 +120,10 @@ class Engine:
         cols = [r[1] for r in c.execute("pragma table_info(passes)")]
         if "head_offset" not in cols:
             c.execute("alter table passes add column head_offset int default 0")
+        rcols = [r[1] for r in c.execute("pragma table_info(readings)")]
+        if "quality" not in rcols:
+            c.execute("alter table readings add column quality real default -1")
+            c.execute("alter table readings add column missing int default 0")
         c.execute("create index if not exists readings_block on readings(track, addr)")
         c.commit()
 
@@ -534,11 +538,13 @@ class Engine:
             missing = len(set.intersection(*b["fails"])) if b and b["fails"] and b["state"] == BAD else 0
         with self.db_lock:
             rows = self.db.execute(
-                "select r.pass_id, p.kind, p.direction, coalesce(p.head_offset, 0), r.ok, r.bad, r.source "
+                "select r.pass_id, p.kind, p.direction, coalesce(p.head_offset, 0), r.ok, r.bad, r.source, "
+                "coalesce(r.quality, -1), coalesce(r.missing, 0) "
                 "from readings r join passes p on p.id = r.pass_id where r.track=? and r.addr=? "
                 "order by r.pass_id", (track, best)).fetchall()
         reads = [{"pass": pid, "kind": k, "direction": d, "offset": off, "ok": bool(ok),
-                  "bad": len(json.loads(bad)), "source": srcr} for pid, k, d, off, ok, bad, srcr in rows]
+                  "bad": len(json.loads(bad)), "source": srcr, "quality": q, "missing": mp}
+                 for pid, k, d, off, ok, bad, srcr, q, mp in rows]
         region = next((r.id for r in self.regions if r.track == track and best in r.addrs), None)
         return {"track": track, "addr": best, "range": [a0, a1], "range_counts": counts, "state": state,
                 "src": src, "missing": missing, "total": self.cart.block_bytes if self.cart else 512,
@@ -660,19 +666,23 @@ class Engine:
                                 " result, note, head_offset) values(?,?,?,?,?,?,?,?,?,?,?,?)",
                                 (pid, kind, track, direction, p0, p1, t0, self.b.now(), cap,
                                  json.dumps({"readings": len(rds), "ok": sum(r.ok for r in rds)}), reason, offset))
-                self.db.executemany("insert into readings values(?,?,?,?,?,?,?)",
+                self.db.executemany("insert into readings(pass_id, track, addr, pos, ok, bad, source, quality, "
+                                    "missing) values(?,?,?,?,?,?,?,?,?)",
                                     [(pid, r.track, r.addr, r.position, int(r.ok), json.dumps(r.bad_bytes),
-                                      r.source) for r in rds])
+                                      r.source, float(r.quality), int(r.missing_pulses)) for r in rds])
                 self.db.commit()
             if region is not None:
                 region.passes += 1
             for rr in self.regions:
                 if rr.track == track and min(p0, p1) <= rr.start and max(p0, p1) >= rr.end:
                     rr.wear += 1
+            qs = sorted(r.quality for r in rds if r.ok and r.quality >= 0)
+            q_med = qs[len(qs) // 2] if qs else None
             self.emit({"event": "pass", "pass_id": pid, "kind": kind, "track": track, "direction": direction,
-                       "readings": len(rds), "ok": sum(r.ok for r in rds), "why": ended})
-            self.log(f"pass {pid} ({kind}, track {track} {direction}): {len(rds)} blocks read, "
-                     f"{sum(r.ok for r in rds)} good; ended: {ended}")
+                       "readings": len(rds), "ok": sum(r.ok for r in rds), "why": ended, "quality": q_med})
+            self.log(f"pass {pid} ({kind}, track {track} {direction}" + (f", offset {offset:+d}" if offset else "")
+                     + f"): {len(rds)} blocks read, {sum(r.ok for r in rds)} good"
+                     + (f", median timing quality {q_med:.0f}" if q_med is not None else "") + f"; ended: {ended}")
             self._slip_check(rds, track)
             self._save()
             return len(rds)

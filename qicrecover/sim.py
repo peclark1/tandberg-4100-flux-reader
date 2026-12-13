@@ -59,6 +59,9 @@ class SimDrive(DriveBackend):
         self.slack = 0.0                 # loose tape in the cartridge (counts); makes the tape slip on the capstan
         self.slack_counts = slack_counts
         self.write_offset = write_offset  # tape written on a drive whose head sat this many steps off
+        # timing quality: about 38 on clean tape at the track centre (10 Dec capture, 24 MHz); falls off as the
+        # head moves away from where the track was written; noisy block to block (sd ~2.5, as measured)
+        self.q_base = 38.0
         self.head_offset = 0
         self.jogging = False
         self.zones = self._make_zones()
@@ -274,11 +277,14 @@ class SimDrive(DriveBackend):
             i0, i1 = max(0, i0), min(n - 1, i1)
             reverse_read = (d == FORWARD) != (tr % 2 == 0)
             span = (b - a) or 1.0
+            miss_q = abs(off - self.write_offset)
+            q_mean = self.q_base - (0.0 if miss_q == 0 else 6.0 + 9.0 * (miss_q - 1)) - (1.5 if reverse_read else 0)
             for addr in range(i0, i1 + 1):
                 p = self.block_pos(tr, addr)
                 ctr = p + s0 + (s1 - s0) * (p - a) / span
+                q = max(0.0, self.rng.gauss(q_mean, 2.5))
                 if not ok_speed:
-                    out.append(Reading(tr, addr, p, False, list(range(BLOCK_BYTES)), "flux", 0.0, ctr))
+                    out.append(Reading(tr, addr, p, False, list(range(BLOCK_BYTES)), "flux", 0.0, ctr, 40))
                     continue
                 dmg = self._damage(tr, p, p + cpb)
                 miss = abs(off - self.write_offset)                       # how far the head is off the track
@@ -288,9 +294,9 @@ class SimDrive(DriveBackend):
                 if dmg is None:
                     if off and self.rng.random() < 0.004 * abs(off):      # off-track: weaker signal
                         out.append(Reading(tr, addr, p, False, sorted(self.rng.sample(range(BLOCK_BYTES), 2)),
-                                           "flux", 0.8, ctr))
+                                           "flux", round(q * 0.7, 1), ctr, 2))
                     else:
-                        out.append(Reading(tr, addr, p, True, [], "flux", 1.0, ctr))
+                        out.append(Reading(tr, addr, p, True, [], "flux", round(q, 1), ctr, 0))
                     continue
                 zi, z = dmg
                 sev = z.severity * (1.1 if reverse_read else 1.0)
@@ -304,9 +310,10 @@ class SimDrive(DriveBackend):
                 core = self.cores.setdefault(key, sorted(self.rng.sample(range(BLOCK_BYTES), 12)))[:core_n]
                 if not core and self.rng.random() > sev:
                     src = "dpll-retry" if self.rng.random() < sev else "flux"
-                    out.append(Reading(tr, addr, p, True, [], src, 1.0 - sev / 2, ctr))
+                    out.append(Reading(tr, addr, p, True, [], src, round(q * (1 - sev / 2), 1), ctr,
+                                       int(sev * 4)))
                     continue
                 extra = self.rng.sample(range(BLOCK_BYTES), self.rng.randint(1, 1 + int(sev * 10)))
-                out.append(Reading(tr, addr, p, False, sorted(set(core) | set(extra)), "flux",
-                                   max(0.0, 1.0 - sev), ctr))
+                lost = sorted(set(core) | set(extra))
+                out.append(Reading(tr, addr, p, False, lost, "flux", 0.0, ctr, 3 + len(lost)))
         return out

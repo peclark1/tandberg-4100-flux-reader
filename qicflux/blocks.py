@@ -16,6 +16,7 @@ import numpy as np
 from . import formats as F
 from .crc import _T16, _T32
 from .gcr import decode_bits, FILEMARK_SYM
+from .quality import score
 
 MIN_PREAMBLE = 16
 
@@ -38,6 +39,9 @@ class Block:
     ew: bool = False
     cell_ticks: float = 0.0
     phase_rms: float = 0.0   # timing quality (cells, RMS)
+    err_p99: float = 0.0     # 99th percentile of |phase error| (cells; 0.5 = edge of the bit window)
+    violations: int = 0      # flux intervals longer than 3 cells (missing pulses: weak signal or dropout)
+    quality: float = 0.0     # 0..100 timing-quality score (qicflux.quality.score)
     source: str = "flux"     # flux | ecc | dpll-retry | multipass
     notes: List[str] = field(default_factory=list)
     payload: bytes = b""     # data + ctl + crc as decoded
@@ -195,6 +199,11 @@ class BlockDecoder:
                         cell_ticks=float(np.median(cell[a:e])) if e > a else 0.0,
                         phase_rms=float(np.sqrt(np.mean(seg ** 2))) if e > a else 0.0,
                         payload=dec[i].tobytes(), mask=bytes(badmask[i]), crc_kx=self.crcv.kx)
+            if e > a:
+                runs = np.diff(one_pos[max(a - 1, 0):e])
+                blk.err_p99 = float(np.percentile(np.abs(seg), 99))
+                blk.violations = int(np.count_nonzero(runs > 3))
+                blk.quality = score(blk.err_p99, blk.violations)
             self._parse(blk, fm_like[i])
             out.append(blk)
         return out

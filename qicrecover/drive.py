@@ -39,8 +39,9 @@ class Reading:
     ok: bool                    # CRC good
     bad_bytes: List[int] = field(default_factory=list)   # damaged byte offsets when not ok
     source: str = "flux"        # flux | dpll-retry
-    quality: float = 1.0        # 0..1, for display
+    quality: float = -1.0       # timing-quality score 0..100 (qicflux.quality); -1 = unknown
     counter: float = float("nan")   # tachometer counter when the head was over the block (slip check)
+    missing_pulses: int = 0     # flux intervals > 3 cells in this reading (dropouts / weak signal)
 
 
 class DriveError(RuntimeError):
