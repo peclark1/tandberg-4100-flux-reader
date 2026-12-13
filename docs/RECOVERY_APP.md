@@ -1,0 +1,145 @@
+# qicrecover — guided tape-recovery application
+
+A desktop application that walks the user through recovering a fragile QIC cartridge on the Tandberg TDC 4100:
+a non-stop survey of every track, a visual map of the tape, a proposed plan of gentle re-reads of the damaged
+regions, and export of the result. It follows [READ_STRATEGY.md](READ_STRATEGY.md).
+
+Platforms: Ubuntu (Wayland) first, macOS and Windows. GUI toolkit: **Qt 6 via PySide6**.
+
+**Status (2026-12-13):** the simulator, engine, engine server and GUI work end to end (tests in
+`tests/test_recover_engine.py`). The real-drive backend (`qicrecover/real.py`) is **experimental and untested on
+hardware**: it can only survey track 0, because head seeking to other tracks over the service port is not done yet.
+
+![Damage map after the survey (simulated drive)](recovery-app/map.png)
+
+*After the survey: the brake-band zone shows as a column of damage near the start of the tape on every track,
+plus an outer-wrap zone near the end and a few single-track defects.*
+
+![After gentle re-reads (simulated drive)](recovery-app/after-rereads.png)
+
+*After the re-read plan (wear budget 2): most damaged blocks were recovered (blue); the worst of the brake-band
+zone is still bad once its budget is used up.*
+
+## Running it
+
+```bash
+python3 -m venv ~/venvs/qicrecover && . ~/venvs/qicrecover/bin/activate
+pip install -r qicrecover/requirements.txt
+python -m qicrecover.gui --sim                    # simulated drive and cartridge, nothing touches hardware
+python -m qicrecover.gui --sim --speedup 200      # faster simulated time
+python -m qicrecover.gui --real --serial /dev/ttyUSB0 --project ~/qic-projects/cart001   # experimental
+```
+
+Each run uses a project folder (default `~/qic-projects/<date-time>`); give the same `--project` again to resume.
+On Ubuntu the GUI runs natively on Wayland; if Qt complains about the "xcb" plugin, install `libxcb-cursor0`.
+The engine can also run alone: `python -m qicrecover.server --sim --project DIR --port 47401`, and a GUI can attach
+with `python -m qicrecover.gui --connect 47401`.
+
+Headless self-test with screenshots:
+`QT_QPA_PLATFORM=offscreen python -m qicrecover.gui --sim --speedup 600 --blocks-per-track 3000 --project /tmp/p --screenshot /tmp/shot`.
+
+### Simulator settings
+`SimDrive` models what we measured on the real drive: QIC-120 geometry (15 tracks, serpentine; ~2.68 counter
+counts per block), the speed index 6 / wrong read channel after power-up until a prime read, motor ramp, the
+analyzer occasionally dropping out, a brake-band damage zone across all tracks near BOT (the 230/231 pattern),
+an outer-wrap zone near EOT, random single-track defects, wear that gets worse with each pass, damaged reads whose
+lost bytes differ between passes (so multipass repair can work), and optional tape slip. GUI flags
+`--speedup` and `--blocks-per-track` choose how fast and how big it is.
+
+## Layers
+
+```
+ GUI (PySide6)                      thin: shows state, asks for approval, big STOP button
+   |  JSON lines over 127.0.0.1 TCP (events pushed, requests answered)
+ Engine process (qicrecover.server)  owns the workflow, the project folder and ALL safety rules
+   |  Python API
+ Drive backend                       SimDrive (simulator)  |  RealDrive (service port + SCSI + analyzer)
+```
+
+- The engine runs as its own process. If the GUI disconnects or crashes while the tape is moving, the engine
+  stops the tape. The engine can also be driven from the command line or a script.
+- Safety lives in the engine, not the GUI: the GUI can ask for anything; the engine refuses what is unsafe.
+
+## Drive backend API (`qicrecover/drive.py`)
+
+| Call | Meaning |
+| --- | --- |
+| `open()` / `close()` | connect (unlock service port, check analyzer) |
+| `cartridge()` | format, track count, blocks per track (estimate), track length in position counts |
+| `prime()` | one-block SCSI read + rewind: sets speed index and read channel for the cartridge |
+| `seek_track(n)` | move the head to track n (`$7ACF`; real backend: track 0 only until the register call is done) |
+| `position()` | physical tape position in counts (`$3563`), readable while moving |
+| `start_capture(path)` / `stop_capture()` | analyzer on/off; `capture_alive()` for the interlock |
+| `move(direction, speed_index)` / `stop()` | service-port motion (`$40`/`$41`/`$42`) |
+| `readings(capture)` | decode a capture into block readings (track, address, position, ok, bad bytes, source) |
+
+Both backends implement it. The simulator runs in accelerated time (configurable).
+
+## Simulator (`qicrecover/sim.py`)
+
+Models what we have measured on the real drive:
+
+- **Tape**: tracks (15 for QIC-120), blocks laid out along each track at ~2.7 position counts per block after a
+  lead-in, serpentine directions (even tracks forward, odd reverse), BOT/EOT zones.
+- **Damage**: a brake-band zone at the same physical position across all tracks plus scattered small defects;
+  each region has a severity that **grows with every pass** over it (as block 230/231 did).
+- **Reading**: each pass gives every block it crosses a reading; in damaged regions a reading fails with a
+  probability from severity, direction and speed, and a failed reading has a random set of damaged byte
+  positions — so multi-pass merging can succeed when different passes lose different bytes, and fails when
+  they lose the same bytes, exactly like the real decoder.
+- **Drive quirks**: service port locked at power-up; motor speed index and read channel on the wrong setting
+  until `prime()`; analyzer that occasionally quits; position counter; motion takes time to reach speed.
+- **Slip**: optional injected slip so the interlock can be tested.
+
+A protocol-level fake (virtual serial port answering the real byte protocol) is used by the service-port tools'
+tests; the GUI and engine use the simulator through the backend API.
+
+## Engine (`qicrecover/engine.py`)
+
+### Project folder (one per cartridge)
+`project.json` (cartridge, settings, state), `blocks.sqlite` (every reading and the merged state of every
+block), `passes/` (one capture per pass + its decode), `motion.log` (every motion command with time, position,
+reason), `export/` (SIMH `.tap`, report).
+
+### Workflow (state machine)
+1. **Setup** — open backend, checks (analyzer idle check, port unlock, write-protect confirmation by the user),
+   `prime()`.
+2. **Survey** — for each track: seek, one non-stop pass in the track's direction end to end, capture, decode,
+   record. Order: tracks with the most good data first (all tracks in order on first use).
+3. **Map** — merge readings per block; group bad blocks into **regions** by physical position (brake-band
+   damage lines up across tracks).
+4. **Plan** — for each region propose re-reads within its **wear budget** (default 3 extra passes): approach
+   from a run-up, pass through, margin past, stop gently; alternate direction; rest between actions.
+   The user approves the plan (or edits budgets).
+5. **Re-read** — execute the plan step by step with visible rest countdowns; stop re-reading a region as soon
+   as its blocks are recovered.
+6. **Export** — assemble logical records, write `.tap` and a report (good / recovered / lost blocks per track).
+
+### Interlocks (enforced in the engine)
+- the tape never moves unless the capture is running; capture dies → stop immediately
+- every exit path stops the tape (exceptions, STOP request, GUI disconnect)
+- wear budget per region; passes counted from the motion log
+- minimum rest between motions (default 20 s) and before reversing
+- no reversals within the end zones (near BOT/EOT) except at track ends
+- slip check: physical position progress vs block-address progress; mismatch → stop, rest, pause plan
+- user STOP always wins
+
+## IPC protocol (`qicrecover/server.py`)
+JSON objects, one per line, over `127.0.0.1` (works the same on Linux, macOS, Windows).
+Requests `{"id": 7, "cmd": "survey", "args": {...}}` → replies `{"id": 7, "ok": true, "result": ...}`.
+Every message from the engine is broadcast to all clients; replies are `{"event": "reply", "id": 7, "ok": true,
+"result": ...}`. Commands: `setup {write_protected}`, `survey {tracks?}`, `make_plan {budget?}`, `run_plan`,
+`export` (long-running, one at a time), and `status`, `map`, `settings {...}`, `stop`, `shutdown` (immediate).
+Events: `state`, `log`, `head` (track, position, direction), `motion` (start/stop with reason), `pass`, `rest`
+(seconds left), `map`, `idle`. If the last client disconnects while the tape is moving, the engine stops it.
+
+## GUI (`qicrecover/gui`)
+- **Workflow panel** (left): Setup, Survey, Map, Plan, Re-read, Export with status and the action button for
+  the current step.
+- **Tape map** (centre): tracks as rows, physical position as columns; each block coloured by state
+  (unread, good, recovered by PLL/multipass, bad); damage regions outlined with pass counts; live head
+  cursor; hover for details; click a region to select it.
+- **Details** (right): selected region — blocks, passes so far, budget, readings.
+- **Log** (bottom): engine log and motion log.
+- **STOP** (top right): always visible, always enabled.
+- Launch: `python -m qicrecover.gui --sim` (starts an engine with the simulator) or `--real --serial /dev/ttyUSB0`.

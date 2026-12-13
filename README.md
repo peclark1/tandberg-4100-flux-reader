@@ -30,6 +30,15 @@ blocks decoded from one continuous, retry-free pass ([docs/SERVICE_PORT.md](docs
 Survey every track once without stopping, map the damaged regions, then re-read only those, gently.
 Details: [docs/READ_STRATEGY.md](docs/READ_STRATEGY.md).
 
+## Guided recovery application (qicrecover)
+
+![qicrecover damage map](docs/recovery-app/map.png)
+
+A Qt (PySide6) desktop app for Ubuntu, macOS and Windows that walks through the read strategy: setup, a
+non-stop survey of every track, a damage map, a re-read plan within a wear budget, and gentle re-reads with rest
+periods. A built-in **simulated drive** behaves like the real TDC 4100, so the app can be used and developed
+without hardware: `python -m qicrecover.gui --sim`. Details: [docs/RECOVERY_APP.md](docs/RECOVERY_APP.md).
+
 ## Rear service header pinout
 
 ![TDC 4100 rear service header pinout](docs/header-pinout.svg)
@@ -72,7 +81,8 @@ sg3-utils (drive scripts), sigrok-cli.
 | Path | What |
 |---|---|
 | `qicflux/` | decoder: `fluxio` (sigrok / QFX / CSV import), `pll` (clock recovery), `dpll` (tracking PLL), `blocks` (sync, GCR, CRC), `ecc` (self-calibrating RS frame ECC), `assemble` (merge, multi-pass repair, logical rebuild), `simh` (.tap), `synth` (test generator), `cli` |
-| `tests/` | `test_roundtrip.py` (synthetic end-to-end, QIC-150 and QIC-525), `test_multipass.py` (multi-pass CRC repair) |
+| `qicrecover/` | guided recovery app: `drive` (backend API), `sim` (simulated drive), `real` (TDC 4100, experimental), `engine` (workflow + interlocks), `server` (JSON-lines engine process), `gui/` (PySide6) |
+| `tests/` | `test_roundtrip.py` (synthetic end-to-end, QIC-150 and QIC-525), `test_multipass.py` (multi-pass CRC repair), `test_recover_engine.py` (recovery workflow and interlocks on the simulator) |
 | `scripts/capture_tape_read.sh` | whole-tape capture with the FX2 analyzer (rewind → capture streaming → `dd`) |
 | `scripts/set_read_retries.sh` | lower the drive's read retry count (MODE SELECT page 01h, not saved) |
 | `scripts/drive_dump.sh` | inquiry, mode pages, READ BUFFER IDs 1–6 (firmware, EEPROM, RAM, registers) |
