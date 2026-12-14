@@ -169,12 +169,20 @@ def head(p, a):
     if not a.yes:
         sys.exit("this moves the head stepper (tape must be stopped): add --yes")
     before = head_status(p, quiet=True)
-    if any(v for v in before["flags"].values()):
-        sys.exit(f"drive flags not idle ({before['flags']}) - not moving the head")
+    f = before["flags"]
+    # only these bits change the seek path in $7ACF/$7B5A ($64 b0/b3 table adjustment, $7E b1 write-head
+    # offset, $68 b7 track remap); b2 (04) is set once a cartridge is identified and is not tested there
+    odd = {k: v for k, v, m in (("$0064", f["$0064"], 0x09), ("$007E", f["$007E"], 0x02),
+                                ("$0068", f["$0068"], 0x80)) if v & m}
+    if odd:
+        sys.exit(f"drive flags change the seek path ({odd}) - not moving the head; send this output")
     if sub == "offset":
         n = int(a.args[1])
-        if not -9 <= n <= 9:
-            sys.exit("offset must be -9..9 units (the firmware's own range)")
+        # QIC-120 here: 1 unit = $3714/16 = 2.4 steps, tracks ~40 steps apart; the firmware's own retries use
+        # +/-4 units (~a quarter of the way to the next track). Larger offsets could read the neighbour track.
+        lim = 4 if not a.force else 9
+        if not -lim <= n <= lim:
+            sys.exit(f"offset must be -{lim}..{lim} units (the firmware's own retry range for this format)")
         r1 = p.call(0x7A59, 1, a=n & 0xFF)            # set $3711 = n * $3714
         r2 = p.call(0x7ACF, 1, a=before["track"])     # re-seek the current track with the offset applied
         print(f"set offset reply {r1.hex(' ') or '(nothing)'}; seek reply {r2.hex(' ') or '(nothing)'}")
