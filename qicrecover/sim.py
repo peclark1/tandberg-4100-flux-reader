@@ -52,6 +52,8 @@ class SimDrive(DriveBackend):
         self.motion_started = None
         self.capture = None
         self.capture_dead = False
+        self.dead_pos = None         # where the capture died: nothing after it is in the capture
+        self.die_at = None           # test hook: the capture dies when the tape passes this position
         self.segments = []                                      # (track, from, to, direction, speed_ok)
         self.seg_start = None
         self.total_passes = 0
@@ -135,9 +137,12 @@ class SimDrive(DriveBackend):
                 self.pos = -120
                 self._end_segment(); self.vel = 0.0
                 self.slip = 0.0                                 # counter re-zeros at BOT (-120)
-        if self.capture and not self.capture_dead and self.vel and \
-                self.rng.random() < self.analyzer_dropout * dt / 10:
+        if self.capture and not self.capture_dead and self.vel and (
+                self.rng.random() < self.analyzer_dropout * dt / 10 or
+                (self.die_at is not None and (self.pos - self.die_at) * self.vel >= 0)):
             self.capture_dead = True
+            self.dead_pos = self.pos
+            self.die_at = None
         self.t += dt
 
     def prime(self):
@@ -176,6 +181,7 @@ class SimDrive(DriveBackend):
     def start_capture(self, path):
         self.capture = path
         self.capture_dead = False
+        self.dead_pos = None
         self.segments = []
 
     def capture_alive(self):
@@ -197,7 +203,8 @@ class SimDrive(DriveBackend):
     def _end_segment(self):
         if self.seg_start and self.capture:
             tr, p0, d, ok, s0, off = self.seg_start
-            self.segments.append((tr, p0, self.pos, d, ok, not self.capture_dead, s0, self.slip, off))
+            p1 = self.dead_pos if self.capture_dead and self.dead_pos is not None else self.pos
+            self.segments.append((tr, p0, p1, d, ok, not self.capture_dead, s0, self.slip, off))
             self._wear(tr, p0, self.pos)
         self.seg_start = None
 

@@ -1,7 +1,8 @@
 """Recovery engine: survey -> map -> plan -> gentle re-reads -> export, with the safety interlocks.
 
 All tape motion goes through Engine._pass(), which enforces:
-  * capture must be running before the tape moves; capture dies -> stop at once
+  * capture must be running before the tape moves; capture dies -> stop at once, keep what was read,
+    and resume from there with a new capture (Settings.capture_resumes times, then a safety stop)
   * every exit path stops the tape (exceptions, STOP, client disconnect)
   * minimum rest between motions; wear budget per region
   * turnarounds kept out of the end zones
@@ -56,6 +57,7 @@ class Settings:
     align_blocks: int = 60            # good blocks measured per offset in an alignment sweep
     align_plateau: float = 3.0        # p10 quality within this many points of the best counts as on the plateau
     align_bad_margin: float = 0.01    # ... and a failed-block fraction within this of the cleanest offset
+    capture_resumes: int = 3          # a pass whose capture drops out is resumed in place this many times
     region_gap_counts: float = 40.0   # bad blocks closer than this form one region
     multipass_max_shared: int = 2     # bytes lost in every reading that the CRC search can still resolve
     poll_s: float = 0.25
@@ -328,6 +330,7 @@ class Engine:
                     self._pass("position", t, back, None, None, reason=f"wind to the start of track {t}")
                 self.ctx = {"kind": "survey"}
                 n = self._pass("survey", t, d, start=None, end=None, reason=f"survey track {t}")
+                self._mark_missing(t)
                 self.track_done.add(t)
                 snap = self._snapshot()
                 bad = sum(1 for (tr, a), st in snap.items() if tr == t and st == BAD)
@@ -359,6 +362,26 @@ class Engine:
         except Interlock as e:
             self._interlocked("survey", e)
         return self.summary()
+
+    def _mark_missing(self, track):
+        """Blocks never seen at all - a header too damaged to decode, or tape that passed the head while the
+        capture was down - leave no reading. Every block number missing between the lowest and highest good
+        block of the track is marked bad ("missing"), so it gets a region and is re-read. Only good reads
+        set the range: their block numbers are CRC-checked."""
+        n = 0
+        with self.blocks_lock:
+            good = [a for (t, a), b in self.blocks.items() if t == track and b["state"] in (GOOD, RECOVERED)]
+            if len(good) < 2:
+                return 0
+            for a in range(min(good), max(good)):
+                b = self.blocks.get((track, a))
+                if b is None or b["state"] == UNREAD:
+                    self.blocks[(track, a)] = {"state": BAD, "reads": 0, "fails": [set(range(16))],
+                                               "src": "missing"}
+                    n += 1
+        if n:
+            self.log(f"track {track}: {n} block(s) never read (missing between good blocks) - marked bad", "warn")
+        return n
 
     def build_map(self):
         """Group bad blocks into regions per track."""
@@ -849,6 +872,34 @@ class Engine:
 
     # ------------------------------------------------------------------ the one place the tape moves
     def _pass(self, kind, track, direction, start, end, reason, region: Optional[Region] = None, offset=0):
+        """One pass, from wherever the tape is, in `direction`, to `end` (None = the end of the tape).
+        If the capture drops out on the way, what was read is kept, the tape is stopped, and after the usual
+        rest the pass carries on from where the tape stopped, in the same direction, with a new capture - up
+        to Settings.capture_resumes times. (2026-12-14: the analyzer dropped out in ~3 of 15 long passes,
+        only ever while the tape moved.) Blocks that passed the head while nothing recorded are found by
+        _mark_missing after a survey and re-read like any damaged stretch."""
+        total, rds_all = 0, []
+        for seg in range(self.s.capture_resumes + 1):
+            n, died = self._pass_once(kind, track, direction, start, end,
+                                      reason if seg == 0 else f"{reason} - resumed after capture dropout {seg}",
+                                      region if seg == 0 else None, offset)
+            total += n
+            rds_all += self.last_readings
+            if not died:
+                break
+            if seg == self.s.capture_resumes:
+                self.last_readings = rds_all
+                raise Interlock(f"capture stopped while the tape was moving ({died}); {seg} automatic "
+                                "resume(s) used up - what was read is kept")
+            self.log(f"capture dropped out on track {track} ({died}); kept {n} blocks, resuming {direction} "
+                     "from here after the rest", "warn")
+            self.emit({"event": "detail", "text": "Capture dropped out - kept what was read; resuming from here "
+                                                  "after the rest"})
+        self.last_readings = rds_all
+        return total
+
+    def _pass_once(self, kind, track, direction, start, end, reason, region: Optional[Region] = None, offset=0):
+        """Returns (blocks read, None) or, when the capture died while moving, (blocks read, why)."""
         with self.lock:
             self._rest_if_needed(direction)
             self.b.seek_track(track, offset) if offset else self.b.seek_track(track)
@@ -862,6 +913,7 @@ class Engine:
             self._motion("start", pass_id=pid, kind=kind, track=track, direction=direction, pos=p0, reason=reason,
                          head_offset=offset)
             ended = "end of tape"
+            died = None
             try:
                 self.b.move(direction)
                 last_emit = 0
@@ -873,8 +925,8 @@ class Engine:
                         raise Stopped()
                     if not self.b.capture_alive():
                         ended = "capture died"
-                        why = getattr(self.b, "capture_problem", lambda: "")()
-                        raise Interlock("capture stopped while the tape was moving" + (f" ({why})" if why else ""))
+                        died = getattr(self.b, "capture_problem", lambda: "")() or "capture ended"
+                        break
                     if end is not None and ((direction == FORWARD and pos >= end) or
                                             (direction == REVERSE and pos <= end)):
                         ended = "target reached"
@@ -929,7 +981,7 @@ class Engine:
             self.last_readings = rds
             self._slip_check(rds, track)
             self._save()
-            return len(rds)
+            return len(rds), died
 
     def _rest_if_needed(self, direction):
         if self.last_motion_end is None:

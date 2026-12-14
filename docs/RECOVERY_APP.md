@@ -225,6 +225,14 @@ through `sigrok-cli`. What it does, and what is checked:
   file has grown, so every decoded block gets the counter value of the moment it passed the head. The engine's
   slip check compares the two. The counter is referenced to the engine's coordinates at BOT after the prime, and
   per track from the blocks of each pass that starts at an end of the tape.
+- **Capture dropouts**: on 2026-12-14 the FX2 analyzer stopped by itself (`sigrok-cli` exit 0, "SR_DF_END") in
+  about 3 of 15 long passes, only ever while the tape was moving, with or without the app; 12 minutes of
+  capture with the tape stopped had none. A ground loop through the probe and USB shield is the suspect. The
+  app stops the tape, keeps what the partial capture holds, and after the usual rest carries on from where the
+  tape stopped, in the same direction, with a new capture: up to 3 times per pass, then a safety stop.
+- **Missing blocks**: a block that leaves no trace at all (header too damaged to decode, or tape that passed
+  the head while the capture was down) is marked bad after the track's survey if its number lies between the
+  track's lowest and highest good blocks. It then belongs to a damaged region and is re-read like the rest.
 - **Captures**: about 16 MB per second of tape motion, so roughly 1.5 GB per whole track and 20–25 GB for a
   15-track survey. A capture is refused when less than 3 GB is free. Decoding a whole track takes a few minutes
   on an older CPU.

@@ -6,7 +6,7 @@ import tempfile
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from qicrecover.engine import BAD, Engine, Interlock, Settings  # noqa: E402
+from qicrecover.engine import BAD, GOOD, RECOVERED, Engine, Interlock, Settings  # noqa: E402
 from qicrecover.sim import SimDrive  # noqa: E402
 
 
@@ -157,3 +157,33 @@ def test_retry_after_capture_death_does_not_rewind():
     after = open(mlog).read()[len(before):]
     assert "re-zero" not in after and "survey track 0" in after
     assert e.summary()["survey_complete"]
+
+
+def test_capture_dropout_resumes_in_place_and_marks_the_gap():
+    import os
+    d, e = make()
+    e.setup(True)
+    mid = d.cart.block_position(0, 700)
+    d.die_at = mid                              # the capture dies once, halfway along track 0
+    e.survey(tracks=[0])
+    assert e.interrupted is None and 0 in e.track_done      # no safety stop
+    log = open(os.path.join(e.dir, "motion.log")).read()
+    assert "resumed after capture dropout 1" in log
+    assert "re-zero" not in log and log.count("survey track 0") == 2   # carried on; no rewind, no restart
+    st = {a: b["state"] for (t, a), b in e.blocks.items() if t == 0}
+    missing = [a for a, b in e.blocks.items() if b.get("src") == "missing"]
+    assert missing, "the stretch that passed while nothing recorded is marked bad"
+    assert all(abs(a[1] - 700) < 200 for a in missing)        # ... and only there
+    assert st[0] in (GOOD, RECOVERED) and st[1400] in (GOOD, RECOVERED)   # both sides of the gap were read
+    e.build_map()
+    assert any(r.track == 0 and min(r.addrs) <= missing[0][1] <= max(r.addrs) for r in e.regions)
+
+
+def test_resumes_are_limited():
+    d, e = make()
+    e.setup(True)
+    d.analyzer_dropout = 1e9                    # the capture dies every time
+    e.survey(tracks=[0])
+    assert e.interrupted == "survey"
+    import os
+    assert open(os.path.join(e.dir, "motion.log")).read().count("resumed after capture dropout") == 3
