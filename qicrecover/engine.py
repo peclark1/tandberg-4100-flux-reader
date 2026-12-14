@@ -518,10 +518,14 @@ class Engine:
                        + ("When the slack is taken up, press Retry." if self.slip_lock else ""))
         return {"moved": moved, "position": p1}
 
-    def retry(self, rezero: bool = True):
+    def retry(self, rezero: Optional[bool] = None):
         """Clear a safety stop and resume what was interrupted. With rezero, first wind back to BOT on the
-        current track so the position counter is re-referenced (it reads -120 at BOT)."""
+        current track so the position counter is re-referenced (it reads -120 at BOT). By default only after
+        a tape slip: after other stops (e.g. the capture died) the counter is still right, and the wind to
+        BOT and back would only add wear."""
         self._need_cart()
+        if rezero is None:
+            rezero = bool(self.slip_lock)
         what = self.interrupted
         if what not in ("survey", "run_plan") and not self.slip_lock:
             raise Interlock("nothing to retry")

@@ -267,7 +267,10 @@ class ManualPanel(QWidget):
         row2 = QHBoxLayout()
         self.retry_btn = button("Retry", lambda: self.run_action("retry", rezero=self.rezero.isChecked()))
         self.rezero = QCheckBox("Re-zero the counter at BOT first")
-        self.rezero.setChecked(True)
+        self.rezero.setToolTip("Winds back to BOT before resuming. Needed after a tape slip (the counter no longer "
+                               "matches the tape); not after other safety stops, where it only adds tape wear.")
+        self.rezero.setChecked(False)
+        self._was_locked = None
         row2.addWidget(self.retry_btn)
         row2.addWidget(self.rezero)
         row2.addStretch(1)
@@ -298,6 +301,9 @@ class ManualPanel(QWidget):
              if self.caps.get("jog") else "Manual jog is not available on this drive."))
         what = {"survey": "survey", "run_plan": "re-reads"}.get(s.get("interrupted"))
         locked = bool(s.get("slip_lock"))
+        if locked != self._was_locked:            # default follows the kind of stop; the user can still change it
+            self.rezero.setChecked(locked)
+            self._was_locked = locked
         self.retry_btn.setText(f"Retry the {what}" if what else "Clear the safety stop" if locked else "Retry")
         self.retry_btn.setEnabled((bool(what) or locked) and not self.busy)
         self.rezero.setEnabled((bool(what) or locked) and not self.busy)

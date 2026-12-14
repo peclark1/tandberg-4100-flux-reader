@@ -141,3 +141,19 @@ def test_resumed_project_needs_setup_again():
         e2.survey()
     e2.setup(True)
     assert e2.summary()["has_cartridge"]
+
+
+def test_retry_after_capture_death_does_not_rewind():
+    import os
+    d, e = make()
+    e.setup(True)
+    d.analyzer_dropout = 1e9                    # the capture dies as soon as the tape moves
+    e.survey()
+    assert e.interrupted == "survey" and not e.slip_lock
+    d.analyzer_dropout = 0
+    mlog = os.path.join(e.dir, "motion.log")
+    before = open(mlog).read()
+    e.retry()                                   # default: no wind back to BOT after a non-slip stop
+    after = open(mlog).read()[len(before):]
+    assert "re-zero" not in after and "survey track 0" in after
+    assert e.summary()["survey_complete"]
