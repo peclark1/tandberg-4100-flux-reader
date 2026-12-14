@@ -18,6 +18,7 @@ set -u
 OUT=$(realpath -m "${1:?usage: $0 OUT.bin [SECONDS] [forward|reverse]}")
 SECS=${2:-8}
 DIR=${3:-forward}
+mkdir -p "$(dirname "$OUT")"
 PORT=${PORT:-/dev/ttyUSB1}
 PY=${PY:-$HOME/venvs/tdc/bin/python}
 TAPE=${TAPE:-/dev/nst0}
