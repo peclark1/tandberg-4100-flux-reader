@@ -227,10 +227,12 @@ class RealDrive(DriveBackend):
                              "track at 16 MHz is about 1.5 GB)")
         self.cap_path = path
         self.capture_path = path
-        self.sig = subprocess.Popen(
-            ["sigrok-cli", "-d", "fx2lafw", "--config", f"samplerate={self.rate}", "--channels",
-             "D0,D1,D2,D3,D4", "--continuous", "-O", "binary", "-o", path],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True)
+        log = path + ".log"                   # sigrok-cli's messages (a pipe nobody reads could stall it)
+        with open(log, "wb") as lf:
+            self.sig = subprocess.Popen(
+                ["sigrok-cli", "-d", "fx2lafw", "--config", f"samplerate={self.rate}", "--channels",
+                 "D0,D1,D2,D3,D4", "--continuous", "-O", "binary", "-o", path],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=lf, start_new_session=True)
         t0 = time.time()
         while time.time() - t0 < 10:
             if os.path.exists(path) and os.path.getsize(path) > 8_000_000:
@@ -239,8 +241,20 @@ class RealDrive(DriveBackend):
             if self.sig.poll() is not None:
                 break
             time.sleep(0.1)
+        rc = self.sig.poll()
         self.stop_capture()
-        raise DriveError("analyzer did not start streaming")
+        try:
+            msg = open(log, errors="replace").read().strip().splitlines()[-4:]
+        except OSError:
+            msg = []
+        size = os.path.getsize(path) if os.path.exists(path) else 0
+        why = " / ".join(msg) if msg else ("no output" if rc is not None else "still running, no data")
+        hint = ""
+        if any(k in " ".join(msg).lower() for k in ("permission", "access", "libusb_open")):
+            hint = " - no USB access: join the plugdev group (scripts/install_qicrecover.sh) and log in again"
+        elif not msg and rc is not None:
+            hint = " - is the analyzer plugged in? `sigrok-cli --scan` should list fx2lafw"
+        raise DriveError(f"analyzer did not start streaming (sigrok-cli exit {rc}, {size} bytes): {why}{hint}")
 
     def capture_alive(self):
         return self.sig is not None and self.sig.poll() is None
