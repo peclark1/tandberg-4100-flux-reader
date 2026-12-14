@@ -264,11 +264,11 @@ class Engine:
             self._set_state("setup", "opening drive")
             info = self.b.open()
             self.log("drive: " + ", ".join(f"{k}: {v}" for k, v in info.items()))
+            self._set_state("setup", "priming (one-block SCSI read, rewind)")
+            self.b.prime()                 # also makes the drive identify the cartridge
             self.cart = self.b.cartridge()
             self.log(f"cartridge: {self.cart.format}, {self.cart.tracks} tracks, "
                      f"track length {self.cart.track_length} counts")
-            self._set_state("setup", "priming (one-block SCSI read, rewind)")
-            self.b.prime()
             self._set_state("ready")
             return {"cartridge": self.cart.to_dict(), "info": info}
 
@@ -488,6 +488,8 @@ class Engine:
             self._activity("manual", f"Manual jog {direction}", f"{seconds:g} s at {speed}")
             try:
                 self.b.jog(direction, seconds)
+                if getattr(self.b, "ended", None):
+                    ended = self.b.ended
             finally:
                 self.b.stop()
                 p1 = self.b.position()
@@ -872,6 +874,8 @@ class Engine:
                                       region_addrs=[min(r.addrs), max(r.addrs)], phase=ctx["kind"])
                         self.emit(ev)
                         last_emit = time.time()
+                if getattr(self.b, "ended", None):
+                    ended = self.b.ended
             finally:
                 self.b.stop()
                 p1 = self.b.position()

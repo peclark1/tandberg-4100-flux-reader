@@ -102,6 +102,8 @@ def test_real_drive_offset_moves_and_returns():
     n = len(p.calls)
     d.seek_track(0)                       # already there: no calls
     assert len(p.calls) == n
+    d.seek_track(1, 2)                    # other tracks: same routine, table entry of that track
+    assert p.calls[-1] == (0x7ACF, 1)
 
 
 def test_real_drive_refuses():
@@ -109,7 +111,7 @@ def test_real_drive_refuses():
     from qicrecover.drive import DriveError
     p = FakePort()
     d = real(p)
-    for bad in (lambda: d.seek_track(0, 6), lambda: d.seek_track(3)):
+    for bad in (lambda: d.seek_track(0, 6), lambda: d.seek_track(15)):
         with pytest.raises(DriveError):
             bad()
     d.direction = "forward"
@@ -120,3 +122,82 @@ def test_real_drive_refuses():
     with pytest.raises(DriveError):
         d.seek_track(0, 2)
     assert p.calls == []
+
+
+class MotionPort(FakePort):
+    """Counter runs at 670 counts/s after a start command and halts after `run_s` (the drive's EOT stop)."""
+
+    class S:
+        timeout = 1
+
+    def __init__(self, run_s):
+        super().__init__()
+        import time
+        self.s, self.t0, self.run_s, self.raw0, self.sign = self.S(), None, run_s, 5000, 0
+        self.now = time.time
+
+    def counter(self):
+        if self.t0 is None:
+            return self.raw0
+        return int(self.raw0 + self.sign * 670 * min(self.now() - self.t0, self.run_s))
+
+    def xfer(self, out, n):
+        if out[0] in (0x40, 0x41):
+            self.raw0, self.t0, self.sign = self.counter(), self.now(), 1 if out[0] == 0x40 else -1
+        elif out[0] == 0x42:
+            self.raw0, self.t0 = self.counter(), None
+        return b"\x00"
+
+    def peek(self, a):
+        from qicrecover.real import POS_ADDR
+        if POS_ADDR <= a < POS_ADDR + 4:
+            return (self.counter() >> (8 * (3 - (a - POS_ADDR)))) & 0xFF
+        return super().peek(a)
+
+
+def test_drive_stop_at_eot_ends_the_pass(tmp_path):
+    import time
+    from qicrecover import real as R
+    p = MotionPort(run_s=0.6)
+    d = real(p)
+    cap = str(tmp_path / "c.bin")
+    open(cap, "wb").close()
+    d.cal = {"bot": 5000 - R.BOT_POS}
+    d.sig = object()                      # "capture running" for the sample recorder
+    d.capture_path = d.cap_path = cap
+    d.move("forward")
+    t0 = time.time()
+    while d.moving():
+        with open(cap, "ab") as f:        # the analyzer writing samples
+            f.write(b"\0" * 1600)
+        time.sleep(0.05)
+        assert time.time() - t0 < 5
+    assert d.ended == "drive stopped at EOT" and d.at_end
+    assert 1.4 < time.time() - t0 < 3
+    assert abs(d.position() - (R.BOT_POS + 670 * 0.6)) < 30
+    smp = d.capture_samples[cap]
+    assert len(smp) > 10 and smp[-1][1] > smp[0][1]
+
+
+def test_block_counters_interpolate_and_mirror(tmp_path):
+    from types import SimpleNamespace as NS
+    d = real(FakePort())
+    cap = str(tmp_path / "c.bin")
+    with open(cap, "wb") as f:
+        f.write(b"\0" * 1000)
+    d.capture_samples[cap] = [(0, 100), (500, 150), (750, 175), (1000, 200)]
+    blocks = [NS(start_tick=250, addr=1), NS(start_tick=750, addr=2)]
+    assert list(d._block_counters(cap, blocks, rev=False)) == [125, 175]
+    assert list(d._block_counters(cap, blocks, rev=True)) == [175, 125]
+
+
+def test_start_into_the_end_is_a_zero_length_motion():
+    p = MotionPort(run_s=1)
+    d = real(p)
+    d.end_side = "EOT"
+    d.move("forward")
+    assert d.moving() is None and d.ended == "already at EOT"
+    assert p.t0 is None                   # no motion command was sent
+    d.move("reverse")
+    assert d.moving() == "reverse" and d.end_side is None
+    d.stop()

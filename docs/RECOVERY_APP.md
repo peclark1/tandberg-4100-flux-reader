@@ -150,8 +150,7 @@ then uses.*
 
 *One re-read pass at +1 recovered all 10 damaged blocks of the region.*
 
-**Real drive:** offsets −4, −2, 0, +2, +4 units on track 0 (since 2026-12-14). Not yet tried end to end in the
-app on the drive.
+**Real drive:** offsets −4, −2, 0, +2, +4 units (since 2026-12-14).
 
 ## Running it
 
@@ -179,6 +178,33 @@ with `python -m qicrecover.gui --connect 47401`.
 
 Headless self-test with screenshots:
 `QT_QPA_PLATFORM=offscreen python -m qicrecover.gui --sim --speedup 600 --blocks-per-track 3000 --project /tmp/p --screenshot /tmp/shot`.
+
+### Real drive (experimental)
+
+`--real` drives the TDC 4100 through the service port (`--serial`), `mt`/`dd` on `--tape` (default `/dev/nst0`,
+run through `sudo -n`, so the user needs passwordless sudo for `mt` and `dd`), and the FX2 analyzer at 16 MHz
+through `sigrok-cli`. What it does, and what is checked:
+
+- **Setup** primes the drive (rewind, one-block SCSI read, rewind) so it sets its read speed and read channel
+  and identifies the cartridge. The format comes from the drive's last-track index: 14 = QIC-120, 17 = QIC-150.
+  Anything else (not identified, or another format) stops setup with a message. The one-block read is the only
+  SCSI read, and the drive's own retries apply to it.
+- **Passes** use the service-port motion commands (`$40`/`$41`/`$42`) at the cartridge's read speed. A whole-track
+  pass has no stop point: the drive stops by itself at BOT/EOT, and the backend ends the pass when the position
+  counter stands still for a second. No single motion may run longer than 150 s. Asking to move further into
+  the end the tape is already standing at is a zero-length motion, not a command the drive would refuse.
+- **Head**: tracks 0 to the last track, offsets ±4 units, moved only with the tape stopped and checked against
+  the expected stepper position; back on the track centre when the engine closes.
+- **Position and slip check**: the counter `$3563` is polled during every pass together with how far the capture
+  file has grown, so every decoded block gets the counter value of the moment it passed the head. The engine's
+  slip check compares the two. The counter is referenced to the engine's coordinates at BOT after the prime, and
+  per track from the blocks of each pass that starts at an end of the tape.
+- **Captures**: about 16 MB per second of tape motion, so roughly 1.5 GB per whole track and 20–25 GB for a
+  15-track survey. A capture is refused when less than 3 GB is free. Decoding a whole track takes a few minutes
+  on an older CPU.
+
+Tested on the drive: head offset and seek on track 0, forward passes. Not yet run end to end in the app; see
+the checklist in the commit that added this section.
 
 ### Simulator settings
 `SimDrive` models what we measured on the real drive: QIC-120 geometry (15 tracks, serpentine; ~2.68 counter

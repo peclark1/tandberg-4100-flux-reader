@@ -4,11 +4,21 @@ decoding via qicflux. EXPERIMENTAL: assembled from the pieces proven by hand on 
 Head offset (2026-12-14): the firmware's own routines, called over the service port ($D7): $7A59 sets the
 offset ($3711 = A * $3714 sixteenths of a step), $7ACF re-seeks the track with it applied. Offsets are in
 firmware units (QIC-120: 38/16 = 2.375 steps) and capped at +/-4, the firmware's own read-retry range;
-wider offsets read the neighbour track on a full tape. Seeking tracks other than 0 is not enabled yet.
+wider offsets read the neighbour track on a full tape.
+
+End of a pass: the drive stops by itself at BOT/EOT (zone checks in $71FD/$71B6). moving() notices the
+position counter standing still and ends the pass, so whole-track passes need no stop point.
+
+Position: the engine works in its own coordinates (counts from BOT, -120 at BOT, Cartridge.block_position).
+The drive's counter $3563 is referenced to them at BOT after the prime rewind, and again from the blocks of
+the next forward pass that starts at an end of the tape. Every poll during a capture records (capture size
+in samples, counter), so each decoded block gets the counter value of the moment it passed the head - the
+input of the engine's slip check.
 """
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -25,19 +35,33 @@ POS_ADDR = 0x3563          # signed 32-bit physical position (tachometer)
 SPEED_NOW, SPEED_FMT = 0x2880, 0x205E
 LAST_TRACK = 0x3713
 OFFSET_LIMIT = 4           # firmware units; the drive's own retries use 0,0,-4,-4,+4,+4
+FORMATS = {14: "QIC-120", 17: "QIC-150"}   # last track index ($3713) after the drive identified the cartridge
+BOT_POS = -120.0           # engine coordinate of BOT
+STALL_S = 1.0              # counter unchanged this long while moving -> the drive stopped (BOT/EOT)
+MAX_MOTION_S = 150.0       # no single motion runs longer (a whole track is ~70 s at read speed)
+MIN_FREE = 3e9             # bytes free needed to start a capture (~16 MB/s at 16 MHz)
 
 
 class RealDrive(DriveBackend):
-    def __init__(self, port="/dev/ttyUSB0", tape="/dev/nst0", rate="16m", fmt="QIC-120"):
+    def __init__(self, port="/dev/ttyUSB0", tape="/dev/nst0", rate="16m", fmt=None):
         self.port_name, self.tape, self.rate, self.fmt = port, tape, rate, fmt
         self.p = None
         self.sig: Optional[subprocess.Popen] = None
         self.capture_path = None
         self.direction = None
         self.capture_dirs = {}
-        self.samples = []            # (wall time, position) during capture
+        self.samples = []            # (capture size in samples, raw counter) during capture
+        self.capture_samples = {}    # capture path -> samples
+        self.capture_ref = {}        # capture path -> True if that motion started at BOT/EOT
         self.head_offset = 0
         self._unit = None
+        self.cal = {}                # track -> raw counter minus engine position ("bot": from the BOT rewind)
+        self.cur_track = 0
+        self.at_end = False          # tape is standing at BOT/EOT (after the prime or a drive-stopped pass)
+        self.end_side = None         # "BOT" / "EOT" while standing there
+        self.ended = None            # why the last motion ended, when the drive ended it
+        self._last = (0.0, None)     # (time, raw counter) of the last poll
+        self._still_since = None
 
     # --- helpers
     def _sudo(self, *cmd):
@@ -69,8 +93,15 @@ class RealDrive(DriveBackend):
 
     def cartridge(self):
         last = self.p.peek(LAST_TRACK)
-        tracks = last + 1 if 0 < last < 40 else 15
-        return Cartridge(format=self.fmt, tracks=tracks, blocks_per_track=16000,
+        fmt = FORMATS.get(last)
+        if fmt is None:
+            raise DriveError(f"the drive reports last track index {last}: cartridge not identified, or a format "
+                             f"this app does not handle yet (known: "
+                             + ", ".join(f"{v} = {k}" for k, v in FORMATS.items()) + ")")
+        if self.fmt and self.fmt != fmt:
+            raise DriveError(f"the drive identified the cartridge as {fmt}, not {self.fmt}")
+        self.fmt = fmt
+        return Cartridge(format=fmt, tracks=last + 1, blocks_per_track=16000,
                          track_length=int(2 * 860 + 16000 * 2.68), lead_in=860, counts_per_block=2.68)
 
     def prime(self):
@@ -83,13 +114,17 @@ class RealDrive(DriveBackend):
         fmt, cur = self.p.peek(SPEED_FMT), self.p.peek(SPEED_NOW)
         if fmt != cur:
             raise DriveError(f"speed index {cur} != cartridge read speed {fmt} after prime")
+        self.cal = {"bot": self._peek32(POS_ADDR) - BOT_POS}     # at BOT after the rewind
+        self.at_end, self.end_side = True, "BOT"
+        self.cur_track = self.p.peek(0x0066)
+        self._unit = None                                 # re-read the offset unit for this cartridge
 
     def capabilities(self):
         # slow jog needs a tested slower speed index; slip check needs the counter recorded during motion.
         if self._unit is None and self.p:
             u = self.p.peek(0x3714)
             self._unit = u if 8 <= u <= 64 else 0          # sixteenths of a step; 0 before a cartridge is known
-        caps = {"jog": True, "slow_jog": False, "slip_check": False}
+        caps = {"jog": True, "slow_jog": False, "slip_check": True}
         if self._unit:
             caps.update(head_offset_steps=OFFSET_LIMIT, head_offset_step=2, head_offset_unit="unit",
                         head_offset_unit_steps=self._unit / 16)
@@ -106,17 +141,17 @@ class RealDrive(DriveBackend):
 
     def seek_track(self, track, offset=0):
         import svcport
-        if track != 0:
-            raise DriveError("head seek beyond track 0 is not enabled yet ($7ACF works, other tracks untested)")
         if self.direction is not None:
             raise DriveError("head move refused: the tape is moving")
         offset = int(offset)
         if abs(offset) > OFFSET_LIMIT:
             raise DriveError(f"head offset {offset:+d} outside +/-{OFFSET_LIMIT} units")
         st = svcport.head_status(self.p, quiet=True)
+        if not 0 <= track <= st["last_track"]:
+            raise DriveError(f"track {track} outside 0..{st['last_track']}")
         if st["track"] == track and st["offset_16ths"] == offset * st["unit_16ths"] and \
                 st["stepper"] == st["expected"]:
-            self.head_offset = offset
+            self.head_offset, self.cur_track = offset, track
             return                                          # already there
         f = st["flags"]
         odd = {k: v for k, v, m in (("$0064", f["$0064"], 0x09), ("$007E", f["$007E"], 0x02),
@@ -136,17 +171,55 @@ class RealDrive(DriveBackend):
                                  f"target {st['target']}, offset {st['offset_16ths']}/16)")
             time.sleep(0.1)
         self.head_offset = offset
+        self.cur_track = track
 
     def track(self):
         return self.p.peek(0x0066)
 
+    def _raw(self):
+        """Counter now; while a capture runs, also record (samples written, counter) for the slip check."""
+        now = time.time()
+        if now - self._last[0] < 0.05 and self._last[1] is not None:
+            return self._last[1]
+        raw = self._peek32(POS_ADDR)
+        if self.sig is not None and self.capture_path and os.path.exists(self.capture_path):
+            self.samples.append((os.path.getsize(self.capture_path), raw))
+        self._last = (now, raw)
+        return raw
+
+    def _cal(self, track=None):
+        t = self.cur_track if track is None else track
+        return self.cal.get(t, self.cal.get("bot", 0.0))
+
     def position(self):
-        return float(self._peek32(POS_ADDR))
+        return float(self._raw() - self._cal())
 
     def moving(self):
+        """The motion we started, or None once it ended - including when the drive stopped by itself at
+        BOT/EOT (counter standing still) or the motion ran implausibly long."""
+        if self.direction is None:
+            return None
+        now, before = time.time(), self._last[1]
+        raw = self._raw()
+        if raw != before or self._still_since is None:
+            self._still_since = now
+        elif now - self._still_since > STALL_S:
+            side = "EOT" if self.direction == FORWARD else "BOT"
+            self.ended = "drive stopped at " + side
+            self.stop()
+            self.at_end, self.end_side = True, side
+            return None
+        if now - self.move_t0 > MAX_MOTION_S:
+            self.ended = f"stopped after {MAX_MOTION_S:.0f} s (longer than any pass should take)"
+            self.stop()
+            return None
         return self.direction
 
     def start_capture(self, path):
+        free = shutil.disk_usage(os.path.dirname(os.path.abspath(path))).free
+        if free < MIN_FREE:
+            raise DriveError(f"only {free / 1e9:.1f} GB free for captures (need {MIN_FREE / 1e9:.0f} GB; a whole "
+                             "track at 16 MHz is about 1.5 GB)")
         self.cap_path = path
         self.capture_path = path
         self.sig = subprocess.Popen(
@@ -175,9 +248,15 @@ class RealDrive(DriveBackend):
             except subprocess.TimeoutExpired:
                 self.sig.kill()
         self.sig = None
+        self.cap_path = None
         return self.capture_path
 
     def move(self, direction):
+        if self.end_side == ("EOT" if direction == FORWARD else "BOT"):
+            # already standing at that end (the drive refuses to start into it): a zero-length motion
+            self.ended = f"already at {self.end_side}"
+            self.direction = None
+            return
         code = 0x40 if direction == FORWARD else 0x41
         self.p.s.timeout = 15
         r = self.p.xfer(bytes([code]), 1)
@@ -185,7 +264,14 @@ class RealDrive(DriveBackend):
             self.stop()
             raise DriveError(f"motion command refused (reply {r.hex() or 'none'})")
         self.direction = direction
-        self.capture_dirs[getattr(self, "cap_path", None)] = direction
+        cap = getattr(self, "cap_path", None)
+        self.capture_dirs[cap] = direction
+        self.capture_ref[cap] = self.at_end
+        self.capture_samples[cap] = self.samples
+        self.at_end, self.end_side, self.ended, self._still_since = False, None, None, None
+        self.move_t0 = time.time()
+        self._last = (0.0, None)
+        self._raw()                                       # first sample: where the motion starts
 
     def stop(self):
         if self.p:
@@ -209,13 +295,41 @@ class RealDrive(DriveBackend):
         rev = d is not None and d != self.cartridge().direction(self.track())
         blocks = decode_capture(open_flux(capture, samplerate=sr, channel=0, edges="rising"), fmt,
                                 capture=capture, reverse=rev, log=lambda *a: None)
+        cart = self.cartridge()
+        track = self.track()
+        nmax = cart.blocks_per_track
+        blocks = [b for b in blocks if 0 <= b.addr < nmax]    # address unreadable: nothing to attach it to
+        counter = self._block_counters(capture, blocks, rev)
+        if counter is not None and self.capture_ref.get(capture) and not rev:
+            # first pass from an end of the tape: reference the counter to the blocks themselves
+            import numpy as np
+            good = [i for i, b in enumerate(blocks) if b.crc_ok]
+            if len(good) >= 100:
+                res = [counter[i] - cart.block_position(track, blocks[i].addr) for i in good]
+                self.cal[track] = float(np.median(res))
         out = []
-        nmax = self.cartridge().blocks_per_track
-        for b in blocks:
-            if not 0 <= b.addr < nmax:            # address field itself unreadable: nothing to attach it to
-                continue
+        for i, b in enumerate(blocks):
             bad = [i for i, m in enumerate(b.mask) if m] if not b.crc_ok else []
-            out.append(Reading(track=self.track(), addr=b.addr, position=float("nan"), ok=bool(b.crc_ok),
+            c = float("nan") if counter is None else float(counter[i] - self._cal(track))
+            out.append(Reading(track=track, addr=b.addr, position=c, ok=bool(b.crc_ok),
                                bad_bytes=bad or ([] if b.crc_ok else list(range(16))), source=b.source,
-                               quality=float(b.quality), missing_pulses=int(b.violations)))
+                               quality=float(b.quality), missing_pulses=int(b.violations), counter=c))
         return out
+
+    def _block_counters(self, capture, blocks, rev):
+        """Raw counter at each block's start, interpolated from (samples written, counter) polls. In a reverse
+        decode the ticks are mirrored at the last transition; the file size stands in for it (a constant
+        offset at most, which the slip check does not see)."""
+        import numpy as np
+        smp = self.capture_samples.get(capture) or []
+        if len(smp) < 4 or not blocks:
+            return None
+        n = np.array([a for a, _ in smp], dtype=float)
+        c = np.array([b for _, b in smp], dtype=float)
+        keep = np.concatenate([[True], np.diff(n) > 0])       # size must increase for interp
+        n, c = n[keep], c[keep]
+        total = os.path.getsize(capture) if os.path.exists(capture) else n[-1]
+        ticks = np.array([b.start_tick for b in blocks], dtype=float)
+        if rev:
+            ticks = total - ticks
+        return np.interp(ticks, n, c)
