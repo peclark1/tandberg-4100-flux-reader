@@ -15,8 +15,19 @@ Commands used here:
   $8E unlock (8 key bytes)        $8F lock
   $C1 peek current bank (lo, hi)  -> 00, byte
   $D4 peek with bank (lo, hi, bank) -> 00, byte
-Write/execute commands ($C0 poke, $C4 EEPROM write, $CA/$D6/$D0/$D7 call) are NOT exposed. $8C (switches
-baud and enters a keyed loader, probably firmware download) must never be sent.
+  $D7 call with bank + registers (lo, hi, bank, Ylo, Yhi, Xlo, Xhi, A, B, CCR-set, CCR-clear)
+      -> 00, 8 register bytes, 1 byte.  Used ONLY by the `head` commands, and only for the firmware's own
+      head-offset routine ($7A59, A = offset units) and head seek ($7ACF, A = track), both bank 1.
+$C4 EEPROM write and the other call variants are not exposed. $8C (switches baud and enters a keyed loader,
+probably firmware download) must never be sent.
+
+Head position (bank 1 $7ACF): stepper target = round((table[$3719 + 2*track] + $3711) / 16).  $3711 is a
+head offset in 1/16 steps, set by $7A59 as A * $3714 (the drive's own read retries use A = 0,0,-4,-4,+4,+4;
+another mode up to +/-9).  $2009 = stepper position now, $0066 = current track.
+
+    python3 tools/svcport.py /dev/ttyUSB0 head status
+    python3 tools/svcport.py /dev/ttyUSB0 head offset 4 --yes      # move the head +4 units, tape stopped
+    python3 tools/svcport.py /dev/ttyUSB0 head offset 0 --yes      # back to the track centre
 
     python3 tools/svcport.py /dev/ttyUSB0 unlock
     python3 tools/svcport.py /dev/ttyUSB0 peek FFFE 2 --bank 1      # expect 41 0C (RESET vector)
@@ -91,6 +102,20 @@ class Port:
     def unlock(self):
         return self.command(0x8E, KEY, 1)
 
+    def call(self, addr, bank, a=0, b=0, x=0, y=0, timeout=10.0):
+        """$D7: JSR addr in `bank` with registers set; runs in the main loop (deferred). Returns the reply
+        after the ack: 00, 8 register bytes, 1 byte."""
+        args = bytes([addr & 0xFF, addr >> 8, bank, y & 0xFF, y >> 8, x & 0xFF, x >> 8, a & 0xFF, b & 0xFF, 0, 0])
+        old = self.s.timeout
+        self.s.timeout = timeout
+        try:
+            return self.command(0xD7, args, 10)
+        finally:
+            self.s.timeout = old
+
+    def peek16(self, addr):
+        return (self.peek(addr) << 8) | self.peek(addr + 1)
+
     def peek(self, addr, bank=None, retries=5):
         for attempt in range(retries + 1):
             if bank is None:
@@ -112,6 +137,61 @@ class Port:
         return r[1]
 
 
+def s16(v):
+    return v - 0x10000 if v & 0x8000 else v
+
+
+def head_status(p, quiet=False):
+    off, last, unit = s16(p.peek16(0x3711)), p.peek(0x3713), p.peek(0x3714)
+    step, target, track = p.peek16(0x2009), p.peek16(0x36FF), p.peek(0x0066)
+    flags = {f"${a:04X}": p.peek(a) for a in (0x0064, 0x0068, 0x007E)}
+    tab = p.peek16(0x3719 + 2 * track)
+    want = (tab + off) & 0xFFFF
+    want = (want >> 4) + ((want >> 3) & 1)
+    st = {"offset_16ths": off, "offset_units": (off / unit if unit else None), "unit_16ths": unit, "last_track": last,
+          "track": track, "table": tab, "stepper": step, "target": target, "expected": want, "flags": flags}
+    if not quiet:
+        print(f"track {track} (last track index {last}), stepper at {step} (target {target})")
+        print(f"head offset $3711 = {off} sixteenths = {off / 16:+.2f} steps"
+              + (f" = {off / unit:+.1f} units" if unit else "") + f"; one unit ($3714) = {unit}/16 = {unit / 16:.2f} steps")
+        print(f"table[{track}] = {tab} -> track centre at step {round(tab / 16)}; with the offset: step {want}")
+        nb = [p.peek16(0x3719 + 2 * t) for t in range(min(last + 1, 30))]
+        print("track centres (steps): " + " ".join(f"{t}:{v / 16:.0f}" for t, v in enumerate(nb)))
+        print("flags " + " ".join(f"{k}={v:02X}" for k, v in flags.items()))
+    return st
+
+
+def head(p, a):
+    sub = a.args[0] if a.args else "status"
+    if sub == "status":
+        head_status(p)
+        return
+    if not a.yes:
+        sys.exit("this moves the head stepper (tape must be stopped): add --yes")
+    before = head_status(p, quiet=True)
+    if any(v for v in before["flags"].values()):
+        sys.exit(f"drive flags not idle ({before['flags']}) - not moving the head")
+    if sub == "offset":
+        n = int(a.args[1])
+        if not -9 <= n <= 9:
+            sys.exit("offset must be -9..9 units (the firmware's own range)")
+        r1 = p.call(0x7A59, 1, a=n & 0xFF)            # set $3711 = n * $3714
+        r2 = p.call(0x7ACF, 1, a=before["track"])     # re-seek the current track with the offset applied
+        print(f"set offset reply {r1.hex(' ') or '(nothing)'}; seek reply {r2.hex(' ') or '(nothing)'}")
+    elif sub == "seek":
+        t = int(a.args[1])
+        if not 0 <= t <= before["last_track"]:
+            sys.exit(f"track must be 0..{before['last_track']}")
+        r2 = p.call(0x7ACF, 1, a=t)
+        print(f"seek reply {r2.hex(' ') or '(nothing)'}")
+    else:
+        sys.exit("head status | head offset N --yes | head seek TRACK --yes")
+    after = head_status(p)
+    moved = after["stepper"] - before["stepper"]
+    print(f"stepper moved {moved:+d} steps ({before['stepper']} -> {after['stepper']}); expected {after['expected']}: "
+          + ("OK" if after["stepper"] == after["expected"] else "MISMATCH - stop here and send this output"))
+
+
 def check_addr(a, force):
     for lo, hi in UNSAFE:
         if lo <= a <= hi and not force:
@@ -121,7 +201,7 @@ def check_addr(a, force):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("dev")
-    ap.add_argument("cmd", choices=["unlock", "lock", "peek", "dump", "verify", "motion", "speed"])
+    ap.add_argument("cmd", choices=["unlock", "lock", "peek", "dump", "verify", "motion", "speed", "head"])
     ap.add_argument("args", nargs="*")
     ap.add_argument("--baud", type=int, default=19200)
     ap.add_argument("--bank", type=int, choices=[0, 1])
@@ -163,6 +243,9 @@ def main():
                 print(f"\r{i + 1}/{n} bytes, {(i + 1) / (time.time() - t0):.0f} B/s", end="", file=sys.stderr)
         open(path, "wb").write(buf)
         print(f"\nwrote {len(buf)} bytes to {path}" + (f" ({p.recovered} serial errors recovered)" if p.recovered else ""))
+        return
+    if a.cmd == "head":
+        head(p, a)
         return
     if a.cmd == "speed":
         # $2880 = speed index the next motor start uses (bank 1 $7444); $205E = this cartridge's read speed.
