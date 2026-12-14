@@ -56,7 +56,9 @@ if [ -n "$HEAD_OFFSET" ]; then
     grep -q ": OK$" "${OUT%.bin}.head_before.txt" || { echo "== head offset not confirmed - not moving the tape"; exit 1; }
 fi
 
-stop_sigrok() { pkill -INT -f "sigrok-cli .*-o $OUT" 2>/dev/null; }
+# Stop the analyzer = this script's own child process named sigrok-cli ($$ is this script's PID, also inside
+# the helper subshell). Never match on the output file name: characters such as '+' are pattern syntax there.
+stop_sigrok() { pkill -INT -P $$ -x sigrok-cli 2>/dev/null; }
 RESULT=nocapture
 for attempt in 1 2 3; do
     rm -f "$OUT" "$GO" "$RLOG"

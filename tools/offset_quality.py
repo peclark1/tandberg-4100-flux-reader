@@ -34,10 +34,10 @@ def main():
     fmt = F.get(a.format)
     rows = []
     for path in sorted(glob.glob(os.path.join(a.sweepdir, "pass*_off*.bin"))):
-        m = re.search(r"pass(\d+)_off([+-]?\d+)\.bin$", path)
+        m = re.search(r"pass(\d+)_off_?([pm+-]?)(\d+)\.bin$", path)
         if not m:
             continue
-        pas, off = int(m.group(1)), int(m.group(2))
+        pas, off = int(m.group(1)), int(m.group(3)) * (-1 if m.group(2) in ("m", "-") else 1)
         print(f"decoding {os.path.basename(path)} ...", flush=True)
         blks = decode_capture(open_flux(path, samplerate=a.rate, channel=0, edges="rising"), fmt, capture=path,
                               log=lambda *x: None)

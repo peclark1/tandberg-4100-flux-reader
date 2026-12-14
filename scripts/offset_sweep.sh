@@ -19,10 +19,12 @@ mkdir -p "$OUTDIR"
 sudo -v || exit 1
 first=1
 i=0
+trap 'echo; echo "== sweep cancelled"; exit 130' INT
 for off in "${OFFSETS[@]}"; do
     i=$((i + 1))
     [ "$first" = 1 ] || { echo "== rest ${REST} s"; sleep "$REST"; }
-    name=$(printf "%s/pass%02d_off%+d.bin" "$OUTDIR" "$i" "$off")
+    if [ "$off" -lt 0 ]; then tag="m${off#-}"; else tag="p$off"; fi        # no '+' or '-' in file names
+    name=$(printf "%s/pass%02d_off_%s.bin" "$OUTDIR" "$i" "$tag")
     echo; echo "######## pass $i: head offset $off ########"
     PRIME=$first HEAD_OFFSET="$off" "$HERE/scripts/service_motion_capture.sh" "$name" "$SECS" forward || {
         echo "== pass $i failed - stopping the sweep"; exit 1; }
