@@ -158,6 +158,11 @@ python -m qicrecover.gui --sim --sim-write-offset 1   # tape written one head st
 python -m qicrecover.gui --real --serial /dev/ttyUSB0 --project ~/qic-projects/cart001   # experimental
 ```
 
+**Older CPUs (no SSE4.2, e.g. Core 2 Quad Q6600):** numpy 2.4 and later need an x86-64-v2 processor and
+crash on import with "Illegal instruction". Pin `numpy<2.4` (2.3.x still has Python 3.14 wheels):
+`pip install --only-binary=:all: "numpy<2.4"`. numba 0.68 works with it. Check with
+`grep -o -w sse4_2 /proc/cpuinfo | head -1` (no output = older CPU).
+
 Each run uses a project folder (default `~/qic-projects/<date-time>`); give the same `--project` again to resume.
 On Ubuntu the GUI runs natively on Wayland; if Qt complains about the "xcb" plugin, install `libxcb-cursor0`.
 The design uses the Inter and JetBrains Mono fonts when they are installed (`sudo apt install fonts-inter

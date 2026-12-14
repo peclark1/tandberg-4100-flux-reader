@@ -1,4 +1,5 @@
 PySide6>=6.5
+# numpy >= 2.4 needs an x86-64-v2 CPU (SSE4.2); on older CPUs (e.g. Core 2) use "numpy<2.4"
 numpy
 numba
 pyserial
