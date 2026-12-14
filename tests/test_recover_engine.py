@@ -127,3 +127,17 @@ def test_manual_reread_budget_and_result():
     offs = e.db.execute("select distinct head_offset from passes where kind='reread'").fetchall()
     assert (1,) in offs
     assert not d.moving()
+
+
+def test_resumed_project_needs_setup_again():
+    d, e = make()
+    e.setup(True)
+    e.survey(tracks=[0])
+    d2 = SimDrive(blocks_per_track=1500, speedup=1e6, analyzer_dropout=0)
+    e2 = Engine(d2, e.dir, settings=Settings(min_rest_s=2, reverse_rest_s=3))
+    assert e2.cart is not None and not e2.summary()["has_cartridge"]
+    assert 0 in e2.track_done                       # the work done so far is kept
+    with pytest.raises(Interlock, match="run setup first"):
+        e2.survey()
+    e2.setup(True)
+    assert e2.summary()["has_cartridge"]

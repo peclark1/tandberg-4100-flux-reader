@@ -89,6 +89,7 @@ class Engine:
         self.emit = emit
         self.s = settings or Settings()
         self.cart: Optional[Cartridge] = None
+        self.drive_ready = False      # setup ran in THIS run of the engine (a resumed project needs it again)
         self.state = "new"
         self.action = None
         self.stop_flag = threading.Event()
@@ -266,7 +267,17 @@ class Engine:
             self.log("drive: " + ", ".join(f"{k}: {v}" for k, v in info.items()))
             self._set_state("setup", "priming (one-block SCSI read, rewind)")
             self.b.prime()                 # also makes the drive identify the cartridge
-            self.cart = self.b.cartridge()
+            cart = self.b.cartridge()
+            if self.cart and (cart.format, cart.tracks) != (self.cart.format, self.cart.tracks):
+                self._set_state("new", None)
+                raise Interlock(f"this project is for a {self.cart.format} cartridge with {self.cart.tracks} "
+                                f"tracks, but the drive reports {cart.format} with {cart.tracks}: wrong cartridge, "
+                                "or start a new project")
+            if self.cart:
+                self.log("resuming the project with the cartridge in the drive (same format and track count - "
+                         "make sure it is the same cartridge)")
+            self.cart = cart
+            self.drive_ready = True
             self.log(f"cartridge: {self.cart.format}, {self.cart.tracks} tracks, "
                      f"track length {self.cart.track_length} counts")
             self._set_state("ready")
@@ -953,8 +964,9 @@ class Engine:
 
     # ------------------------------------------------------------------ queries
     def _need_cart(self):
-        if not self.cart:
-            raise Interlock("run setup first")
+        if not self.cart or not self.drive_ready:
+            raise Interlock("run setup first" + (" - it is needed once each time the app starts (the drive may have "
+                                                 "been switched off or the cartridge changed)" if self.cart else ""))
 
     def _region_by_id(self, rid):
         return next((r for r in self.regions if r.id == rid), None)
@@ -999,7 +1011,7 @@ class Engine:
         return {"state": self.state, "blocks": counts, "passes": self.pass_count,
                 "tracks_done": sorted(self.track_done), "tracks_blank": sorted(self.track_blank),
                 "regions": len(self.regions),
-                "has_cartridge": self.cart is not None,
+                "has_cartridge": self.cart is not None and self.drive_ready,
                 "slip_lock": self.slip_lock, "interrupted": self.interrupted,
                 "capabilities": self.b.capabilities(),
                 "eta": self.estimate(), "project": self.dir,
