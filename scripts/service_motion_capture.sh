@@ -5,6 +5,8 @@
 #
 #   usage: scripts/service_motion_capture.sh OUT.bin [SECONDS] [forward|reverse]   (default 8 s forward)
 #   env:   PORT=/dev/ttyUSB1  PY=~/venvs/tdc/bin/python  TAPE=/dev/nst0  RATE=16m
+#          HEAD_OFFSET=N   set the head offset (firmware units, -4..4) after the rewind, check it after the
+#                          pass, and put the head back on the track centre at the end
 #
 # No new process starts while the analyzer streams (the FX2 analyzer overflows and quits if the PC stalls).
 # Before moving the tape it reads one block over SCSI and rewinds: that sets the motor speed index ($2880) and
@@ -19,6 +21,7 @@ PORT=${PORT:-/dev/ttyUSB1}
 PY=${PY:-$HOME/venvs/tdc/bin/python}
 TAPE=${TAPE:-/dev/nst0}
 RATE=${RATE:-16m}
+HEAD_OFFSET=${HEAD_OFFSET:-}
 PRIME=${PRIME:-1}            # 1: rewind + one-block SCSI read first (sets speed + read channel)
 START_REWIND=${START_REWIND:-1}
 END_REWIND=${END_REWIND:-1}       # 24 MHz overflows the FX2 analyzer once the motor starts under service control
@@ -46,6 +49,12 @@ fi
 $SVC speed | sed 's/^/   /'
 $SVC speed | grep -q "= \([0-9]\), next start will use (\$2880) = \1$" || \
     { echo "== motor speed index does not match the cartridge - not moving the tape"; exit 1; }
+if [ -n "$HEAD_OFFSET" ]; then
+    echo "== head offset $HEAD_OFFSET units"
+    $SVC head offset "$HEAD_OFFSET" --yes > "${OUT%.bin}.head_before.txt" 2>&1
+    sed 's/^/   /' "${OUT%.bin}.head_before.txt" | grep -E "stepper|offset \$3711"
+    grep -q ": OK$" "${OUT%.bin}.head_before.txt" || { echo "== head offset not confirmed - not moving the tape"; exit 1; }
+fi
 
 stop_sigrok() { pkill -INT -f "sigrok-cli .*-o $OUT" 2>/dev/null; }
 RESULT=nocapture
@@ -80,7 +89,16 @@ for attempt in 1 2 3; do
     break
 done
 $SVC motion stop >/dev/null 2>&1          # belt and braces
+if [ -n "$HEAD_OFFSET" ]; then
+    echo "== head after the pass (did anything re-seek?)"
+    $SVC head status > "${OUT%.bin}.head_after.txt" 2>&1
+    sed 's/^/   /' "${OUT%.bin}.head_after.txt" | grep -E "^   track|offset \$3711"
+fi
 if [ "$END_REWIND" = 1 ]; then echo "== rewind"; sudo mt -f "$TAPE" rewind; fi
+if [ -n "$HEAD_OFFSET" ] && [ "$HEAD_OFFSET" != 0 ]; then
+    echo "== head back to the track centre"
+    $SVC head offset 0 --yes | grep -E "stepper moved"
+fi
 rm -f "$GO"
 case "$RESULT" in
     ok) echo "== result: OK - $DIR for $SECS s under service control, captured";;
