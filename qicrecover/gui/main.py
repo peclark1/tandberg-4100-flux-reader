@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QFormLayout, QFrame, QHB
 
 from . import theme as T
 from .activity import ActivityPanel, ManualPanel
+from .recover import RecoveryCard
 from .conn import EngineConnection
 from .tapemap import TapeMap
 from .widgets import Card, Collapsible, Stepper, button, label, set_kind
@@ -189,18 +190,38 @@ class MainWindow(QMainWindow):
         lg.addStretch(1)
         lg.addWidget(label("Hover a block for its read history · click a region to select it", "muted"))
         mapcard.lay.addLayout(lg)
+        self.region_bar = QFrame()
+        self.region_bar.setObjectName("regionbar")
+        self.region_bar.setStyleSheet(f"QFrame#regionbar{{background:{T.ROW};border-radius:8px}}")
+        rb = QHBoxLayout(self.region_bar)
+        rb.setContentsMargins(12, 6, 8, 6)
         self.map_hint = label("", rich=True)
-        self.map_hint.setStyleSheet(f"background:{T.ROW};border-radius:8px;padding:8px 12px;color:{T.BODY};"
-                                    "font-size:13px")
-        self.map_hint.hide()
-        mapcard.lay.addWidget(self.map_hint)
+        self.map_hint.setStyleSheet(f"color:{T.BODY};font-size:13px")
+        rb.addWidget(self.map_hint, 1)
+        self.recover_btn = button("Recover this region…", self.open_recovery, name="small")
+        rb.addWidget(self.recover_btn)
+        self.region_bar.hide()
+        mapcard.lay.addWidget(self.region_bar)
+        self.sel_region = None
+        self.alignment = {}
         body.addWidget(mapcard, 1)
 
         rail = QWidget()
         rl = QVBoxLayout(rail)
         rl.setContentsMargins(0, 0, 4, 0)
         rl.setSpacing(16)
-        rl.addWidget(self.build_step_card())
+        topbox = QWidget()
+        topbox.setObjectName("rail")
+        tl = QVBoxLayout(topbox)
+        tl.setContentsMargins(0, 0, 0, 0)
+        tl.setSpacing(0)
+        self.step_card = self.build_step_card()
+        tl.addWidget(self.step_card)
+        self.recovery = RecoveryCard(self.run_action, self.conn)
+        self.recovery.closed.connect(self.close_recovery)
+        self.recovery.hide()
+        tl.addWidget(self.recovery)
+        rl.addWidget(topbox)
         self.activity = ActivityPanel()
         rl.addWidget(self.activity, 1)
         self.manual = ManualPanel(self.conn, self.run_action)
@@ -393,6 +414,9 @@ class MainWindow(QMainWindow):
         return a
 
     def go(self, i):
+        if self.recovery.isVisible() and not self.busy:
+            self.recovery.hide()
+            self.step_card.show()
         if self.busy or i < 0 or i > self.allowed() or i == self.current:
             self.update_wizard()
             return
@@ -509,12 +533,16 @@ class MainWindow(QMainWindow):
             return
         self.busy = True
         self.running = cmd
+        self.recovery.set_busy(True, cmd)
+        self.recover_btn.setEnabled(False)
         self.update_wizard()
         self.conn.call(cmd, callback=lambda ev, cmd=cmd: self.on_action_done(cmd, ev), **args)
 
     def on_action_done(self, cmd, ev):
         self.busy = False
         self.running = None
+        self.recovery.set_busy(False)
+        self.recover_btn.setEnabled(True)
         self.prog.hide()
         ok = ev.get("ok")
         if not ok and ev.get("error") != "stopped":
@@ -608,6 +636,7 @@ class MainWindow(QMainWindow):
         data = ev.get("result")
         if not data or not data.get("cartridge"):
             return
+        self.alignment = data.get("alignment") or {}
         self.map.set_data(data)
         self.show_cartridge(data["cartridge"])
         self.update_summary(data["summary"])
@@ -642,6 +671,8 @@ class MainWindow(QMainWindow):
         if s.get("project"):
             self.project_lbl.setText("Project: " + s["project"].replace(os.path.expanduser("~"), "~"))
         caps = s.get("capabilities") or {}
+        if self.recovery.isVisible():
+            self.recovery.set_caps(caps)
         n = int(caps.get("head_offset_steps", 0))
         self.vary_off.setEnabled(n > 0)
         self.vary_note.setText(f"Centre first, then up to ±{n} steps either side." if n else
@@ -664,14 +695,45 @@ class MainWindow(QMainWindow):
         self.eta_lbl.setText(f"{fmt_eta(eta / scale)} left" if eta else "")
 
     def map_hint_hide(self):
-        self.map_hint.hide()
+        self.region_bar.hide()
+        self.sel_region = None
+        if self.recovery.isVisible():
+            self.recovery.set_region(None)
 
     def show_region(self, r):
+        self.sel_region = r
         self.map_hint.setText(f"<span style='color:{T.SELECT}'>▢</span>&nbsp; <b>Region {r['id']}</b> · track "
                               f"{r['track']} · blocks {r['first_addr']:,}–{r['last_addr']:,} · "
-                              f"<b>{r['unrecovered']}</b> of {r['blocks']} still bad · re-read attempts "
-                              f"{r['passes']} of {r['budget']} · tape passed over it {r.get('wear', 0)}×")
-        self.map_hint.show()
+                              f"<b>{r['unrecovered']}</b> of {r['blocks']} still bad · attempts "
+                              f"{r['passes']} of {r['budget']} · passed over {r.get('wear', 0)}×")
+        self.region_bar.show()
+        self.recover_btn.setEnabled(not self.busy)
+        if self.recovery.isVisible():
+            self.recovery.set_region(r, self.alignment.get(f"{r['track']}:{round(r['start'])}"))
+
+    # ------------------------------------------------------------------ manual recovery
+    def open_recovery(self):
+        r = self.sel_region
+        if r is None or self.busy:
+            return
+        self.recovery.set_caps(self.summary.get("capabilities") or {})
+        self.recovery.set_region(r, self.alignment.get(f"{r['track']}:{round(r['start'])}"))
+        self.recovery.set_busy(self.busy)
+        self.step_card.hide()
+        self.recovery.show()
+        self.activity.show_ready("Manual recovery", "",
+                                 "<ol style='margin-left:-20px'><li>Optionally measure head alignment: short "
+                                 "passes over good tape before the damage, one pair per head offset.</li><li>Re-read "
+                                 "the region with the direction, offset and number of passes you choose.</li></ol>"
+                                 f"<p style='color:{T.MUTED}'>Every pass uses the same gentle motion and safety rules "
+                                 "as the plan.</p>")
+
+    def close_recovery(self):
+        if self.busy:
+            return
+        self.recovery.hide()
+        self.step_card.show()
+        self.show_guide()
 
     def on_event(self, ev):
         e = ev.get("event")
@@ -691,6 +753,15 @@ class MainWindow(QMainWindow):
             self.activity.on_rest(ev)
         elif e == "results":
             self.activity.on_results(ev["items"])
+        elif e == "alignment_point":
+            if self.recovery.isVisible():
+                self.recovery.on_point(ev)
+                nxt = [o for o in self.recovery.chart.offsets if o not in self.recovery.chart.values]
+                order = sorted(nxt, key=lambda o: (abs(o), -o))
+                self.recovery.chart.measuring = order[0] if order else None
+        elif e == "alignment":
+            if self.recovery.isVisible():
+                self.recovery.set_alignment(ev)
         elif e == "motion":
             self.set_moving(ev.get("what") in ("start", "jog"))
         elif e in ("pass", "map", "idle"):

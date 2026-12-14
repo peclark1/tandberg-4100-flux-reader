@@ -297,9 +297,10 @@ class ManualPanel(QWidget):
             ("Jog runs at normal tape speed on this drive (slow jog not available yet), so keep presses short."
              if self.caps.get("jog") else "Manual jog is not available on this drive."))
         what = {"survey": "survey", "run_plan": "re-reads"}.get(s.get("interrupted"))
-        self.retry_btn.setText(f"Retry the {what}" if what else "Retry")
-        self.retry_btn.setEnabled(bool(what) and not self.busy)
-        self.rezero.setEnabled(bool(what) and not self.busy)
+        locked = bool(s.get("slip_lock"))
+        self.retry_btn.setText(f"Retry the {what}" if what else "Clear the safety stop" if locked else "Retry")
+        self.retry_btn.setEnabled((bool(what) or locked) and not self.busy)
+        self.rezero.setEnabled((bool(what) or locked) and not self.busy)
         if s.get("slip_lock"):
             self.msg.setText(f"<b style='color:{T.BAD_FG}'>Tape-slip safety stop.</b> The tape is probably loose "
                              "in the cartridge, so automatic reading is locked. Take up the slack with short jogs "

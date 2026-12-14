@@ -16,7 +16,8 @@ import traceback
 from .drive import DriveError
 from .engine import Engine, Interlock, Settings, Stopped
 
-ACTIONS = {"setup", "survey", "make_plan", "run_plan", "export", "jog", "retry"}
+ACTIONS = {"setup", "survey", "make_plan", "run_plan", "export", "jog", "retry", "measure_alignment",
+           "manual_reread"}
 
 
 class Hub:

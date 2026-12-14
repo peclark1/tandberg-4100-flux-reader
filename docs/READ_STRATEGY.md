@@ -125,6 +125,11 @@ The same engine interlocks apply, and passes beyond the region's wear budget nee
 - **Per-block noise is about ±2.5 points.** An alignment measurement should therefore average a few dozen
   blocks of run-up per offset.
 
+Status: steps 1 and 3 are done for the simulator. The score is in qicflux, and the manual recovery mode with
+the alignment sweep is in qicrecover (see [RECOVERY_APP.md](RECOVERY_APP.md#manual-recovery)). It uses one
+pass per offset towards the region and one back, never reaching the damage. On the real drive it waits for
+step 2.
+
 Order of work:
 1. A timing-quality score in qicflux, validated on the existing captures; the same score in the simulator.
 2. On hardware: find the head-step routine, measure the step size, and test stepping while moving.

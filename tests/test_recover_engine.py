@@ -95,3 +95,35 @@ def test_pause_between_passes_and_estimate():
     s = e.survey()
     assert e.interrupted == "survey" and s["tracks_done"] == [0]   # first track finished, then paused
     assert not d.moving()
+
+
+def test_alignment_finds_written_offset_and_skips_region():
+    d = SimDrive(blocks_per_track=1500, speedup=1e6, analyzer_dropout=0, write_offset=1)
+    e = Engine(d, tempfile.mkdtemp(), settings=Settings(min_rest_s=2, reverse_rest_s=3))
+    e.setup(True)
+    e.survey()
+    # a region with room on its approach side
+    r = next(r for r in e.regions if r.start > 2500 and r.end < e.cart.track_length - 2500)
+    before = r.passes
+    res = e.measure_alignment(r.id)
+    assert res["complete"] and res["best"] == 1, res
+    assert r.passes == before                     # the sweep never counts as a re-read of the region
+    # no alignment pass may cross the region
+    rows = e.db.execute("select start_pos, end_pos from passes where kind='align'").fetchall()
+    assert rows and all(not (min(a, b) <= r.end and max(a, b) >= r.start) for a, b in rows)
+    assert not d.moving()
+
+
+def test_manual_reread_budget_and_result():
+    d, e = make()
+    e.setup(True)
+    e.survey()
+    r = e.regions[0]
+    r.budget = r.passes                            # budget already used
+    with pytest.raises(Interlock):
+        e.manual_reread(r.id, passes=1)
+    out = e.manual_reread(r.id, passes=2, offset=1, confirm_over_budget=True)
+    assert out["passes"] >= 1 and out["still_bad"] + out["recovered"] >= 0
+    offs = e.db.execute("select distinct head_offset from passes where kind='reread'").fetchall()
+    assert (1,) in offs
+    assert not d.moving()

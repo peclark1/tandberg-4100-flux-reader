@@ -108,6 +108,44 @@ the step card, offering jog and retry.*
 *Hovering a brake-band block: its reads so far (survey, travel and re-reads, with direction and head offset) and
 how many bytes are still missing.*
 
+## Manual recovery
+
+You can work on any damaged region by hand, at any time the engine is idle: click the region on the map,
+then **Recover this region…** on the bar under it. A recovery card takes the place of the step card; **Close**
+returns to the wizard. The card has two parts.
+
+**Head alignment** (only when the drive can offset the head). The engine finds a stretch of good tape just
+before the region, in the direction the head approaches it: run-up, 60 measured blocks, run-up, margin. At each
+head offset (centre, +1, −1, +2, −2) it does one pass towards the region, stopping short of it, and one pass
+back, and records the median timing quality of the good blocks. Blocks of any other damaged region inside the
+window are left out. The damaged blocks themselves are never read, and these passes do not count against the
+region's wear budget. The chart fills in as each offset is measured. The best offset is the highest median;
+when neighbouring offsets are within 1.5 points of it, the middle of that plateau wins, which is the floppy
+"centre between the fall-offs" rule. If the region is too close to an end of the tape on its approach side,
+the far side is used. The result is saved in the project and pre-selects the re-read offset.
+
+**Re-read.** Choose direction (track direction, forward or reverse), head offset, number of passes (1–5) and
+whether to alternate direction. Each pass uses the same gentle motion as the plan: run-up, one smooth pass
+through the region, carry on past it, with rests in between. Passes that would go over the region's wear
+budget need a confirmation that shows how many times the tape has already passed over it. While it runs,
+the card's button becomes **Pause after this pass**. The live card shows progress and per-block results as
+usual. When every block in the region is recovered the region drops off the map and the card says so.
+
+Safety stops behave as elsewhere. After a slip stop during manual work, **Clear the safety stop** (in Manual
+tape control) re-zeroes the counter at BOT and unlocks.
+
+![Manual recovery: alignment measured (simulated tape written one step off-centre)](recovery-app/manual-recovery.png)
+
+*Alignment on a simulated tape written one head step off-centre: quality peaks at +1, which the re-read
+then uses.*
+
+![Manual recovery: region recovered](recovery-app/manual-recovered.png)
+
+*One re-read pass at +1 recovered all 10 damaged blocks of the region.*
+
+**Real drive:** head offset is not available yet. The card offers re-reads at the track centre only until
+the head-step routine is worked out.
+
 ## Running it
 
 ```bash
@@ -221,7 +259,8 @@ JSON objects, one per line, over `127.0.0.1` (works the same on Linux, macOS, Wi
 Requests `{"id": 7, "cmd": "survey", "args": {...}}` → replies `{"id": 7, "ok": true, "result": ...}`.
 Every message from the engine is broadcast to all clients; replies are `{"event": "reply", "id": 7, "ok": true,
 "result": ...}`. Commands: `setup {write_protected}`, `survey {tracks?}`, `make_plan {budget?}`, `run_plan`, `jog`, `retry`,
-`export` (long-running, one at a time), and `status`, `map`, `activity`, `block_info`, `settings {...}`,
+`export`, `measure_alignment {region, offsets?}`, `manual_reread {region, direction, offset, passes, alternate,
+confirm_over_budget}` (long-running, one at a time), and `status`, `map`, `activity`, `block_info`, `settings {...}`,
 `pause` (finish the current pass, then stop), `stop`, `shutdown` (immediate).
 Events: `state`, `log`, `activity` (phase, headline, sub-line, progress), `head` (track, position, direction,
 block address, a plain-language detail line, and during re-reads the run-up/region/run-out strip), `detail`

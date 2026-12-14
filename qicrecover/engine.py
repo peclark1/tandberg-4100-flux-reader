@@ -53,6 +53,8 @@ class Settings:
     slip_limit_frac: float = 0.02     # ...plus this fraction of the distance travelled in the pass
     vary_head_offset: bool = True     # try small head offsets on later re-read attempts (if the drive can)
     jog_max_s: float = 2.0            # longest single manual jog
+    align_blocks: int = 60            # good blocks measured per offset in an alignment sweep
+    align_plateau: float = 1.5        # offsets within this many quality points of the best count as equal
     region_gap_counts: float = 40.0   # bad blocks closer than this form one region
     multipass_max_shared: int = 2     # bytes lost in every reading that the CRC search can still resolve
     poll_s: float = 0.25
@@ -105,6 +107,8 @@ class Engine:
         self.slip_lock = None          # reason text while a slip safety stop is active
         self.interrupted = None        # "survey" / "run_plan" - what Retry will resume
         self.db_lock = threading.Lock()
+        self.alignment = {}            # "track:start" -> last alignment result for that region
+        self.last_readings = []
         self.ctx = None
         self.act = {"event": "activity", "phase": "idle", "headline": "Idle", "sub": ""}
         self.motion_log = open(os.path.join(project_dir, "motion.log"), "a")
@@ -132,6 +136,7 @@ class Engine:
                 "settings": asdict(self.s), "track_done": sorted(self.track_done),
                 "track_blank": sorted(self.track_blank), "plan": self.plan,
                 "slip_lock": self.slip_lock, "interrupted": self.interrupted,
+                "alignment": self.alignment,
                 "regions": [asdict(r) for r in self.regions]}
         with open(os.path.join(self.dir, "project.json"), "w") as f:
             json.dump(meta, f, indent=1)
@@ -149,6 +154,7 @@ class Engine:
         self.plan = meta.get("plan", [])
         self.slip_lock = meta.get("slip_lock")
         self.interrupted = meta.get("interrupted")
+        self.alignment = meta.get("alignment", {})
         self.regions = [Region(**r) for r in meta.get("regions", [])]
         for (track, addr, ok, bad, src) in self.db.execute("select track, addr, ok, bad, source from readings"):
             self._merge(track, addr, bool(ok), json.loads(bad), src)
@@ -191,6 +197,11 @@ class Engine:
             return "Outside the recorded area (leader / end zone)"
         if kind == "survey":
             return f"Reading block {addr:,}"
+        if kind == "align":
+            s_lo, s_hi = ctx["sample"]
+            p = self.cart.block_position(track, addr)
+            where = "measuring" if s_lo <= p <= s_hi else "run-up / turnaround"
+            return f"Alignment at head offset {ctx['offset']:+d}: {where}, block {addr:,} (good tape before the damage)"
         if kind == "position":
             if r is not None:
                 return f"Moving into position for region {r.id} - passing block {addr:,}"
@@ -266,8 +277,9 @@ class Engine:
                             "Retry")
 
     def _interlocked(self, what, e):
-        """Common handling of a safety stop inside survey / run_plan."""
-        self.interrupted = what
+        """Common handling of a safety stop (what = the action Retry resumes, None for manual actions)."""
+        if what is not None:
+            self.interrupted = what
         msg = str(e)
         if "slip" in msg:
             self.slip_lock = msg
@@ -497,11 +509,14 @@ class Engine:
         current track so the position counter is re-referenced (it reads -120 at BOT)."""
         self._need_cart()
         what = self.interrupted
-        if what not in ("survey", "run_plan"):
+        if what not in ("survey", "run_plan") and not self.slip_lock:
             raise Interlock("nothing to retry")
+        if what not in ("survey", "run_plan"):
+            what = None                    # a manual action was stopped: just clear the safety stop
         self.slip_lock = None
         self.stop_flag.clear()
-        self.log(f"retry: resuming {what}" + (" after re-zeroing at BOT" if rezero else ""))
+        self.log((f"retry: resuming {what}" if what else "retry: safety stop cleared")
+                 + (" after re-zeroing at BOT" if rezero else ""))
         if rezero:
             try:
                 t = self.b.track()
@@ -517,6 +532,10 @@ class Engine:
             except Interlock as e:
                 self._interlocked(what, e)
                 return self.summary()
+        if what is None:
+            self._save()
+            self._activity("done", "Safety stop cleared", "Manual recovery can continue.")
+            return self.summary()
         return getattr(self, what)()
 
     def block_info(self, track: int, addr: int, addr_to: Optional[int] = None):
@@ -549,6 +568,177 @@ class Engine:
         return {"track": track, "addr": best, "range": [a0, a1], "range_counts": counts, "state": state,
                 "src": src, "missing": missing, "total": self.cart.block_bytes if self.cart else 512,
                 "reads": reads, "region": region}
+
+    # ------------------------------------------------------------------ manual recovery
+    def _manual_region(self, region_id):
+        self._need_cart()
+        self._check_slip_lock()
+        r = self._region_by_id(int(region_id))
+        if r is None:
+            raise Interlock(f"region {region_id} no longer exists - the map was rebuilt; select it again")
+        return r
+
+    def _align_key(self, r):
+        return f"{r.track}:{round(r.start)}"
+
+    def _align_window(self, r, toward):
+        """Good tape next to a region for an alignment sweep, on the side the head approaches from when
+        travelling `toward`:  [far] run-up | sample | run-up [near] margin | region.  The passes go far->near
+        and back, so they never reach the region and never turn around inside an end zone."""
+        cpb, ru, mg = self.cart.counts_per_block, self.s.runup_counts, self.s.margin_counts
+        span = self.s.align_blocks * cpb
+        L, ez = self.cart.track_length, self.s.end_zone_counts
+        for d in (toward, REVERSE if toward == FORWARD else FORWARD):
+            if d == FORWARD:
+                near = r.start - mg
+                far = near - 2 * ru - span
+                ok = far >= ez
+                sample = (far + ru, near - ru)
+            else:
+                near = r.end + mg
+                far = near + 2 * ru + span
+                ok = far <= L - ez
+                sample = (near + ru, far - ru)
+            if ok:
+                # blocks of other damaged regions inside the window are left out of the measurement
+                skip = [(o.start, o.end) for o in self.regions
+                        if o is not r and o.track == r.track and o.end >= min(far, near) and o.start <= max(far, near)]
+                return {"toward": d, "far": far, "near": near, "sample": sample, "skip": skip}
+        raise Interlock(f"no room for an alignment sweep next to region {r.id}: it is too close to the ends of "
+                        "the tape")
+
+    def offsets_available(self):
+        lim = int(self.b.capabilities().get("head_offset_steps", 0))
+        return [o for o in (-2, -1, 0, 1, 2) if abs(o) <= lim]
+
+    def measure_alignment(self, region: int, offsets: Optional[List[int]] = None):
+        """Score the timing quality of good tape just before a damaged region at each head offset, and pick
+        the best. Each offset gets one pass towards the region (stopping short of it) and one back, and
+        both are measured. The region itself is never read."""
+        r = self._manual_region(region)
+        avail = self.offsets_available()
+        if len(avail) < 2:
+            raise Interlock("this drive cannot offset the head yet, so there is nothing to sweep")
+        offs = [o for o in (offsets or avail) if o in avail]
+        order = sorted(offs, key=lambda o: (abs(o), -o))           # 0, +1, -1, +2, -2
+        win = self._align_window(r, self.cart.direction(r.track))
+        back = REVERSE if win["toward"] == FORWARD else FORWARD
+        self.stop_flag.clear()
+        self.pause_flag.clear()
+        results = {}
+        try:
+            here = self.b.position()
+            if abs(here - win["far"]) > 4 * self.cart.counts_per_block:
+                self.ctx = {"kind": "position", "region": r}
+                self._activity("position", f"Alignment for region {r.id}: moving into position",
+                               "Winding to the run-up point on good tape before the damage")
+                self._pass("position", r.track, FORWARD if win["far"] > here else REVERSE, None, win["far"],
+                           reason=f"alignment start for region {r.id}")
+            for i, o in enumerate(order):
+                self._check_stop()
+                self._check_pause()
+                qs = {"toward": [], "back": []}
+                for leg, d, target in (("toward", win["toward"], win["near"]), ("back", back, win["far"])):
+                    self.ctx = {"kind": "align", "region": r, "offset": o, "sample": win["sample"]}
+                    self._activity("align", f"Measuring head alignment for region {r.id}",
+                                   f"Head offset {o:+d} ({i + 1} of {len(order)}), {leg} pass over "
+                                   f"{self.s.align_blocks} good blocks; the damage itself is not read",
+                                   done=i, total=len(order))
+                    self._pass("align", r.track, d, None, target, reason=f"alignment {o:+d} for region {r.id}",
+                               offset=o)
+                    lo, hi = win["sample"]
+                    qs[leg] = []
+                    for rd in self.last_readings:
+                        p = self.cart.block_position(rd.track, rd.addr)
+                        if rd.ok and rd.quality >= 0 and lo <= p <= hi and \
+                                not any(a - 3 <= p <= b + 3 for a, b in win["skip"]):
+                            qs[leg].append(rd.quality)
+                both = sorted(qs["toward"] + qs["back"])
+                med = both[len(both) // 2] if both else None
+                results[o] = {"median": med, "n": len(both),
+                              "toward": (sorted(qs["toward"])[len(qs["toward"]) // 2] if qs["toward"] else None),
+                              "back": (sorted(qs["back"])[len(qs["back"]) // 2] if qs["back"] else None)}
+                self.emit({"event": "alignment_point", "region": r.id, "offset": o, **results[o]})
+                self.log(f"alignment region {r.id}, offset {o:+d}: median quality "
+                         + (f"{med:.1f}" if med is not None else "n/a") + f" over {len(both)} good blocks")
+        except Paused:
+            self._activity("paused", "Paused", "Alignment sweep paused; measured offsets are kept.")
+        except Stopped:
+            self._activity("stopped", "Stopped", "Tape stopped; measured offsets are kept.")
+        except Interlock as e:
+            self._interlocked(None, e)
+        best = self._best_offset(results)
+        res = {"region": r.id, "track": r.track, "toward": win["toward"],
+               "offsets": {str(k): v for k, v in sorted(results.items())}, "best": best,
+               "complete": len(results) == len(order), "time": time.time()}
+        self.alignment[self._align_key(r)] = res
+        self._save()
+        if best is not None and res["complete"]:
+            meds = ", ".join(f"{o:+d}: {v['median']:.0f}" if o else f"0: {v['median']:.0f}"
+                             for o, v in sorted(results.items()) if v["median"] is not None)
+            self._activity("done", f"Alignment measured: best head offset {best:+d}" if best else
+                           "Alignment measured: best on the track centre", f"Median timing quality by offset: {meds}")
+        self.emit({"event": "alignment", **res})
+        return res
+
+    def _best_offset(self, results):
+        """Best = highest median quality. When several offsets are within align_plateau of it, take the
+        middle of that plateau (as with floppy head alignment: the centre between the fall-offs)."""
+        pts = {o: v["median"] for o, v in results.items() if v["median"] is not None and v["n"] >= 5}
+        if not pts:
+            return None
+        top = max(pts.values())
+        plateau = sorted(o for o, q in pts.items() if q >= top - self.s.align_plateau)
+        mid = (plateau[0] + plateau[-1]) / 2
+        return min(plateau, key=lambda o: (abs(o - mid), abs(o)))
+
+    def manual_reread(self, region: int, direction: str = "auto", offset: int = 0, passes: int = 1,
+                      alternate: bool = True, confirm_over_budget: bool = False):
+        """Re-read one region with chosen settings. Same gentle motion as the plan: run-up, one smooth
+        pass through, carry on past, rests in between."""
+        r = self._manual_region(region)
+        offset = int(offset)
+        if offset not in self.offsets_available():
+            raise Interlock(f"head offset {offset:+d} is not available on this drive")
+        passes = max(1, min(10, int(passes)))
+        if r.passes + passes > r.budget and not confirm_over_budget:
+            raise Interlock(f"region {r.id} has used {r.passes} of its {r.budget} re-read attempts; "
+                            f"{passes} more would go over budget (confirm to continue)")
+        d0 = self.cart.direction(r.track) if direction not in (FORWARD, REVERSE) else direction
+        first, last, track = min(r.addrs), max(r.addrs), r.track
+        start_bad = self._unrecovered(r)
+        self.stop_flag.clear()
+        self.pause_flag.clear()
+        done = 0
+        try:
+            for k in range(passes):
+                self._check_stop()
+                self._check_pause()
+                d = d0 if not alternate or k % 2 == 0 else (REVERSE if d0 == FORWARD else FORWARD)
+                self._activity("reread", f"Manual re-read: region {r.id}, attempt {r.passes + 1}",
+                               f"Blocks {first:,}-{last:,}, {self._unrecovered(r)} still bad. Reading {d}, head "
+                               + (f"offset {offset:+d}" if offset else "on track centre")
+                               + (" (over budget, confirmed)" if r.passes + 1 > r.budget else ""),
+                               done=k + 1, total=passes)
+                self._reread(r, d, attempt=r.passes + 1, offset=offset)
+                done += 1
+                if self._unrecovered(r) == 0:
+                    break
+        except Paused:
+            self._activity("paused", "Paused", "Manual re-read paused between passes.")
+        except Stopped:
+            self._activity("stopped", "Stopped", "Tape stopped.")
+        except Interlock as e:
+            self._interlocked(None, e)
+        snap = self._snapshot()
+        still = sum(1 for a in range(first, last + 1) if snap.get((track, a)) == BAD)
+        self.build_map()
+        if done:
+            self._activity("done", f"Manual re-read finished: {start_bad - still} of {start_bad} recovered",
+                           f"Region blocks {first:,}-{last:,}: {still} still bad after {done} pass"
+                           f"{'es' if done != 1 else ''}")
+        return {"passes": done, "recovered": start_bad - still, "still_bad": still,
+                "summary": self.summary()}
 
     def _reread(self, r: Region, direction, attempt=1, offset=0):
         """Approach from a run-up outside the region, pass through, carry on past it."""
@@ -683,6 +873,7 @@ class Engine:
             self.log(f"pass {pid} ({kind}, track {track} {direction}" + (f", offset {offset:+d}" if offset else "")
                      + f"): {len(rds)} blocks read, {sum(r.ok for r in rds)} good"
                      + (f", median timing quality {q_med:.0f}" if q_med is not None else "") + f"; ended: {ended}")
+            self.last_readings = rds
             self._slip_check(rds, track)
             self._save()
             return len(rds)
@@ -804,4 +995,5 @@ class Engine:
         for r in self.regions:
             r.unrecovered = self._unrecovered(r, snap)
         return {"cartridge": self.cart.to_dict(), "rows": rows,
-                "regions": [r.to_dict() for r in self.regions], "plan": self.plan, "summary": self.summary()}
+                "regions": [r.to_dict() for r in self.regions], "plan": self.plan, "summary": self.summary(),
+                "alignment": self.alignment}

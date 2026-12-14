@@ -135,5 +135,38 @@ def drive_screenshot(w, prefix):
              lambda: QTimer.singleShot(600, lambda: hover(lambda: (shot("slip_3_resumed_hover"),
                                                                    QApplication.instance().quit()))))
 
-    start = slip_setup if os.environ.get("SHOT_SCENARIO") == "slip" else step_setup
+    # ---- manual recovery scenario: SHOT_SCENARIO=manual (use --sim-write-offset 1)
+    def man_setup():
+        w.wp_check.setChecked(True)
+        w.do_setup()
+        when(idle, lambda: QTimer.singleShot(300, man_survey))
+
+    def man_survey():
+        w.on_next()
+        w.run_action("survey")
+        when(lambda: idle() and w.summary.get("survey_complete"), lambda: QTimer.singleShot(600, man_open))
+
+    def man_open():
+        c = w.map.data["cartridge"]
+        regs = [r for r in w.map.data["regions"] if 2500 < r["start"] and r["end"] < c["track_length"] - 2500]
+        r = max(regs, key=lambda r: (r["unrecovered"], r["blocks"]))
+        w.map.selected = r["id"]
+        w.show_region(r)
+        w.map.update()
+        w.open_recovery()
+        QTimer.singleShot(400, lambda: (shot("man_1_open"), man_align()))
+
+    def man_align():
+        w.recovery.do_align()
+        when(lambda: len(w.recovery.chart.values) >= 2,
+             lambda: (shot("man_2_aligning"), when(idle, lambda: QTimer.singleShot(700, man_reread))), every=20)
+
+    def man_reread():
+        shot("man_3_aligned")
+        w.recovery.passes.setValue(1)
+        w.recovery.do_reread()
+        when(idle, lambda: QTimer.singleShot(900, lambda: (shot("man_4_reread"), QApplication.instance().quit())))
+
+    scen = os.environ.get("SHOT_SCENARIO")
+    start = slip_setup if scen == "slip" else man_setup if scen == "manual" else step_setup
     when(lambda: w.conn.is_connected() and w.summary, lambda: QTimer.singleShot(300, start))
