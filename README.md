@@ -37,7 +37,7 @@ Details: [docs/READ_STRATEGY.md](docs/READ_STRATEGY.md).
 A Qt (PySide6) desktop wizard for Ubuntu, macOS and Windows that walks through the read strategy: setup, a
 non-stop survey of every track, a damage map, a re-read plan within a wear budget, and gentle re-reads with rest
 periods, with a live activity panel showing each attempt and per-block results. A built-in **simulated drive** behaves like the real TDC 4100, so the app can be used and developed
-without hardware: `python -m qicrecover.gui --sim`. Details: [docs/RECOVERY_APP.md](docs/RECOVERY_APP.md).
+without hardware: `python -m qicrecover.gui --sim`. Install on Ubuntu with `scripts/install_qicrecover.sh`. Details: [docs/RECOVERY_APP.md](docs/RECOVERY_APP.md).
 
 ## Rear service header pinout
 

@@ -877,6 +877,7 @@ def main(argv=None):
     g.add_argument("--connect", type=int, metavar="PORT", help="attach to a running engine")
     ap.add_argument("--project", default=os.path.expanduser("~/qic-projects/" + time.strftime("%Y%m%d-%H%M%S")))
     ap.add_argument("--serial", default="/dev/ttyUSB0")
+    ap.add_argument("--tape", default="/dev/nst0", help="real drive: non-rewinding tape device")
     ap.add_argument("--speedup", default="40")
     ap.add_argument("--blocks-per-track", default="6000")
     ap.add_argument("--sim-slip-after", metavar="N", help="simulator: tape goes slack after N motions")
@@ -895,7 +896,7 @@ def main(argv=None):
         port = free_port()
         cmd = [sys.executable, "-m", "qicrecover.server", "--project", a.project, "--port", str(port)]
         cmd += (["--sim", "--speedup", a.speedup, "--blocks-per-track", a.blocks_per_track] if a.sim
-                else ["--real", "--serial", a.serial])
+                else ["--real", "--serial", a.serial, "--tape", a.tape])
         if a.sim and a.sim_slip_after:
             cmd += ["--slip-after", a.sim_slip_after]
         if a.sim and a.sim_write_offset:

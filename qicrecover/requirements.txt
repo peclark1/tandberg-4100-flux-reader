@@ -1,5 +1,7 @@
 PySide6>=6.5
-# numpy >= 2.4 needs an x86-64-v2 CPU (SSE4.2); on older CPUs (e.g. Core 2) use "numpy<2.4"
+# Ubuntu/Debian: scripts/install_qicrecover.sh picks the right versions for the CPU and Python.
+# numpy >= 2.4 and PySide6 >= 6.10 wheels need an x86-64-v2 CPU (SSE4.2); on older CPUs (e.g. Core 2) use
+# "numpy<2.4", and PySide6<6.10 (Python <= 3.13) or the distribution's python3-pyside6.* packages (3.14+).
 numpy
 numba
 pyserial

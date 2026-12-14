@@ -65,7 +65,10 @@ class RealDrive(DriveBackend):
 
     # --- helpers
     def _sudo(self, *cmd):
-        return subprocess.run(["sudo", "-n", *cmd], capture_output=True, text=True)
+        """mt/dd on the tape device: directly when this user may open it (member of the tape group), otherwise
+        through `sudo -n` (needs a sudo rule; scripts/install_qicrecover.sh sets up the group instead)."""
+        direct = os.access(self.tape, os.R_OK | os.W_OK)
+        return subprocess.run(list(cmd) if direct else ["sudo", "-n", *cmd], capture_output=True, text=True)
 
     def _peek32(self, addr):
         v = 0
@@ -110,7 +113,9 @@ class RealDrive(DriveBackend):
                     ["mt", "-f", self.tape, "rewind"]):
             r = self._sudo(*cmd)
             if r.returncode and cmd[0] == "mt":
-                raise DriveError(f"{' '.join(cmd)} failed: {r.stderr.strip()}")
+                hint = "" if os.access(self.tape, os.R_OK | os.W_OK) else \
+                    f" (no access to {self.tape}: join the tape group - scripts/install_qicrecover.sh - and log in again)"
+                raise DriveError(f"{' '.join(cmd)} failed: {r.stderr.strip()}{hint}")
         fmt, cur = self.p.peek(SPEED_FMT), self.p.peek(SPEED_NOW)
         if fmt != cur:
             raise DriveError(f"speed index {cur} != cartridge read speed {fmt} after prime")

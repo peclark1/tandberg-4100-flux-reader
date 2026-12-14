@@ -154,6 +154,37 @@ then uses.*
 
 ## Running it
 
+### Install (Ubuntu/Debian)
+
+```bash
+scripts/install_qicrecover.sh          # asks before each step that needs sudo; --yes to skip questions
+qicrecover --sim                       # simulated drive and cartridge, nothing touches hardware
+qicrecover --real --serial /dev/ttyUSB0 --project ~/qic-projects/cart001   # experimental
+```
+
+The installer:
+- installs the system packages: `python3-venv`, `sigrok-cli`, `sigrok-firmware-fx2lafw`, `mt-st`, `libxcb-cursor0`
+  and the Inter / JetBrains Mono fonts;
+- adds you to the `dialout`, `tape` and `plugdev` groups (service port, `/dev/nst0`, FX2 analyzer); log out and
+  back in afterwards. With `tape` access the app runs `mt`/`dd` without sudo;
+- adds a udev rule setting FTDI adapters' latency timer to 1 ms;
+- creates the venv `~/venvs/qicrecover` with wheels that run on this CPU (below);
+- checks that numpy, numba and Qt really start;
+- installs the `~/.local/bin/qicrecover` launcher and two menu entries (real drive, simulator).
+
+It is safe to run again (after a `git pull`, for instance). `--no-system` skips everything that needs sudo.
+
+**Older CPUs (no SSE4.2/POPCNT, e.g. Core 2 Quad Q6600):** numpy ≥ 2.4 and PySide6 ≥ 6.10 wheels need an
+x86-64-v2 processor and die with "Illegal instruction" / "Incompatible processor". PySide6 < 6.10 does not
+support Python 3.14. The installer therefore uses `numpy<2.4` and:
+- on Python ≤ 3.13: `PySide6<6.10` from PyPI;
+- on Python 3.14 or newer: Ubuntu's own PySide6 packages (`python3-pyside6.qt*`, in 26.04 universe), with the
+  venv created using `--system-site-packages`.
+
+Check a CPU with `grep -o -w sse4_2 /proc/cpuinfo | head -1` (no output = older CPU).
+
+### By hand (any OS; macOS/Windows: simulator only)
+
 ```bash
 python3 -m venv ~/venvs/qicrecover && . ~/venvs/qicrecover/bin/activate
 pip install -r qicrecover/requirements.txt
@@ -163,11 +194,6 @@ python -m qicrecover.gui --sim --sim-slip-after 6 # the tape goes slack after 6 
 python -m qicrecover.gui --sim --sim-write-offset 1   # tape written one head step off-centre
 python -m qicrecover.gui --real --serial /dev/ttyUSB0 --project ~/qic-projects/cart001   # experimental
 ```
-
-**Older CPUs (no SSE4.2, e.g. Core 2 Quad Q6600):** numpy 2.4 and later need an x86-64-v2 processor and
-crash on import with "Illegal instruction". Pin `numpy<2.4` (2.3.x still has Python 3.14 wheels):
-`pip install --only-binary=:all: "numpy<2.4"`. numba 0.68 works with it. Check with
-`grep -o -w sse4_2 /proc/cpuinfo | head -1` (no output = older CPU).
 
 Each run uses a project folder (default `~/qic-projects/<date-time>`); give the same `--project` again to resume.
 On Ubuntu the GUI runs natively on Wayland; if Qt complains about the "xcb" plugin, install `libxcb-cursor0`.
@@ -181,8 +207,8 @@ Headless self-test with screenshots:
 
 ### Real drive (experimental)
 
-`--real` drives the TDC 4100 through the service port (`--serial`), `mt`/`dd` on `--tape` (default `/dev/nst0`,
-run through `sudo -n`, so the user needs passwordless sudo for `mt` and `dd`), and the FX2 analyzer at 16 MHz
+`--real` drives the TDC 4100 through the service port (`--serial`), `mt`/`dd` on `--tape` (default `/dev/nst0`;
+run directly when you are in the `tape` group, otherwise through `sudo -n`), and the FX2 analyzer at 16 MHz
 through `sigrok-cli`. What it does, and what is checked:
 
 - **Setup** primes the drive (rewind, one-block SCSI read, rewind) so it sets its read speed and read channel
