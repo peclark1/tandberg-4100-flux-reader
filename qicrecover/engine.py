@@ -869,7 +869,8 @@ class Engine:
                         raise Stopped()
                     if not self.b.capture_alive():
                         ended = "capture died"
-                        raise Interlock("capture stopped while the tape was moving")
+                        why = getattr(self.b, "capture_problem", lambda: "")()
+                        raise Interlock("capture stopped while the tape was moving" + (f" ({why})" if why else ""))
                     if end is not None and ((direction == FORWARD and pos >= end) or
                                             (direction == REVERSE and pos <= end)):
                         ended = "target reached"

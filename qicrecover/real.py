@@ -242,12 +242,12 @@ class RealDrive(DriveBackend):
         log = path + ".log"                   # sigrok-cli's messages (a pipe nobody reads could stall it)
         with open(log, "wb") as lf:
             self.sig = subprocess.Popen(
-                ["sigrok-cli", "-d", "fx2lafw", "--config", f"samplerate={self.rate}", "--channels",
+                ["sigrok-cli", "-l", "3", "-d", "fx2lafw", "--config", f"samplerate={self.rate}", "--channels",
                  "D0,D1,D2,D3,D4", "--continuous", "-O", "binary", "-o", path],
                 # stdin: a pipe kept open for the whole capture. With /dev/null sigrok-cli exited at once
                 # (exit 0, no data) - in continuous mode it seems to take end-of-input as "stop".
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=lf, start_new_session=True)
-        t0 = time.time()
+        t0 = self.cap_t0 = time.time()
         while time.time() - t0 < 10:
             if os.path.exists(path) and os.path.getsize(path) > 8_000_000:
                 self.samples = []
@@ -272,6 +272,21 @@ class RealDrive(DriveBackend):
 
     def capture_alive(self):
         return self.sig is not None and self.sig.poll() is None
+
+    def capture_problem(self):
+        """Why the capture ended, for the safety-stop message: exit code, run time, size, last log lines."""
+        if self.sig is None or self.sig.poll() is None:
+            return ""
+        path = self.capture_path or ""
+        size = os.path.getsize(path) if os.path.exists(path) else 0
+        secs = time.time() - getattr(self, "cap_t0", time.time())
+        try:
+            tail = [l for l in open(path + ".log", errors="replace").read().splitlines() if l.strip()][-3:]
+        except OSError:
+            tail = []
+        sr = float(self.rate.rstrip("m")) * 1e6
+        return (f"sigrok-cli exit {self.sig.returncode} after {secs:.0f} s, {size / 1e6:.0f} MB "
+                f"(= {size / sr:.0f} s of samples)" + (": " + " / ".join(tail) if tail else ", no messages"))
 
     def stop_capture(self):
         if self.sig and self.sig.poll() is None:
