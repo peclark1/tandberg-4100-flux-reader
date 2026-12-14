@@ -1,6 +1,10 @@
 """Real TDC 4100 backend: service port (tools/svcport.py), SCSI via mt/dd, FX2 analyzer via sigrok-cli,
-decoding via qicflux. EXPERIMENTAL: assembled from the pieces proven by hand on 2026-12-11; head seek is
-limited to track 0 until the register-call command is implemented.
+decoding via qicflux. EXPERIMENTAL: assembled from the pieces proven by hand on 2026-12-11 and -14.
+
+Head offset (2026-12-14): the firmware's own routines, called over the service port ($D7): $7A59 sets the
+offset ($3711 = A * $3714 sixteenths of a step), $7ACF re-seeks the track with it applied. Offsets are in
+firmware units (QIC-120: 38/16 = 2.375 steps) and capped at +/-4, the firmware's own read-retry range;
+wider offsets read the neighbour track on a full tape. Seeking tracks other than 0 is not enabled yet.
 """
 from __future__ import annotations
 
@@ -20,6 +24,7 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 POS_ADDR = 0x3563          # signed 32-bit physical position (tachometer)
 SPEED_NOW, SPEED_FMT = 0x2880, 0x205E
 LAST_TRACK = 0x3713
+OFFSET_LIMIT = 4           # firmware units; the drive's own retries use 0,0,-4,-4,+4,+4
 
 
 class RealDrive(DriveBackend):
@@ -31,6 +36,8 @@ class RealDrive(DriveBackend):
         self.direction = None
         self.capture_dirs = {}
         self.samples = []            # (wall time, position) during capture
+        self.head_offset = 0
+        self._unit = None
 
     # --- helpers
     def _sudo(self, *cmd):
@@ -54,6 +61,8 @@ class RealDrive(DriveBackend):
     def close(self):
         try:
             self.stop()
+            if self.p and self.head_offset:
+                self.seek_track(self.track(), 0)      # leave the head on the track centre
         finally:
             if self.sig and self.sig.poll() is None:
                 self.sig.send_signal(signal.SIGINT)
@@ -76,9 +85,17 @@ class RealDrive(DriveBackend):
             raise DriveError(f"speed index {cur} != cartridge read speed {fmt} after prime")
 
     def capabilities(self):
-        # Head offset needs the head-step routine ($43/$44, $7ACF) worked out; slow jog needs a tested slower
-        # speed index; slip check needs the counter recorded during motion. Until then: normal-speed jog only.
-        return {"head_offset_steps": 0, "jog": True, "slow_jog": False, "slip_check": False}
+        # slow jog needs a tested slower speed index; slip check needs the counter recorded during motion.
+        if self._unit is None and self.p:
+            u = self.p.peek(0x3714)
+            self._unit = u if 8 <= u <= 64 else 0          # sixteenths of a step; 0 before a cartridge is known
+        caps = {"jog": True, "slow_jog": False, "slip_check": False}
+        if self._unit:
+            caps.update(head_offset_steps=OFFSET_LIMIT, head_offset_step=2, head_offset_unit="unit",
+                        head_offset_unit_steps=self._unit / 16)
+        else:
+            caps["head_offset_steps"] = 0
+        return caps
 
     def jog(self, direction, seconds):
         self.move(direction)
@@ -88,10 +105,37 @@ class RealDrive(DriveBackend):
             self.stop()
 
     def seek_track(self, track, offset=0):
-        if offset:
-            raise DriveError("head offset not implemented on the real drive yet")
+        import svcport
         if track != 0:
-            raise DriveError("head seek beyond track 0 not implemented yet (needs register call to $7ACF)")
+            raise DriveError("head seek beyond track 0 is not enabled yet ($7ACF works, other tracks untested)")
+        if self.direction is not None:
+            raise DriveError("head move refused: the tape is moving")
+        offset = int(offset)
+        if abs(offset) > OFFSET_LIMIT:
+            raise DriveError(f"head offset {offset:+d} outside +/-{OFFSET_LIMIT} units")
+        st = svcport.head_status(self.p, quiet=True)
+        if st["track"] == track and st["offset_16ths"] == offset * st["unit_16ths"] and \
+                st["stepper"] == st["expected"]:
+            self.head_offset = offset
+            return                                          # already there
+        f = st["flags"]
+        odd = {k: v for k, v, m in (("$0064", f["$0064"], 0x09), ("$007E", f["$007E"], 0x02),
+                                    ("$0068", f["$0068"], 0x80)) if v & m}
+        if odd:
+            raise DriveError(f"drive flags change the seek path ({odd}); head not moved")
+        self.p.call(0x7A59, 1, a=offset & 0xFF)             # $3711 = offset * $3714
+        self.p.call(0x7ACF, 1, a=track)                     # re-seek with the offset applied
+        t0 = time.time()
+        while True:                                         # calls run deferred: wait for the stepper
+            st = svcport.head_status(self.p, quiet=True)
+            if st["stepper"] == st["expected"] == st["target"] and \
+                    st["offset_16ths"] == offset * st["unit_16ths"]:
+                break
+            if time.time() - t0 > 3:
+                raise DriveError(f"head did not reach step {st['expected']} (at {st['stepper']}, "
+                                 f"target {st['target']}, offset {st['offset_16ths']}/16)")
+            time.sleep(0.1)
+        self.head_offset = offset
 
     def track(self):
         return self.p.peek(0x0066)

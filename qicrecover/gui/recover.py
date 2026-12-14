@@ -6,6 +6,7 @@ from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QSpinBox, QVBoxLayout, QWidget
 
+from ..drive import offset_choices, offset_label
 from . import theme as T
 from .widgets import Card, button, label, set_kind
 
@@ -145,13 +146,13 @@ class RecoveryCard(Card):
     # ---- state
     def set_caps(self, caps):
         self.caps = caps or {}
-        n = int(self.caps.get("head_offset_steps", 0))
-        offs = [o for o in (-2, -1, 0, 1, 2) if abs(o) <= n] or [0]
+        offs = offset_choices(self.caps)
+        n = len(offs) - 1
         if [self.offset.itemData(i) for i in range(self.offset.count())] != offs:
             cur = self.offset.currentData()
             self.offset.clear()
             for o in offs:
-                self.offset.addItem("0 (centre)" if o == 0 else f"{o:+d} step{'s' if abs(o) > 1 else ''}", o)
+                self.offset.addItem(offset_label(o, self.caps), o)
             self.offset.setCurrentIndex(max(0, self.offset.findData(cur if cur is not None else 0)))
             self.chart.reset(offs)
         can = n > 0
@@ -188,7 +189,14 @@ class RecoveryCard(Card):
             self.align_result.setText("Not enough good blocks were measured to choose an offset.")
         else:
             lab = "the track centre" if best == 0 else f"head offset <b>{best:+d}</b>"
-            self.align_result.setText(f"<span style='color:{T.OK_FG}'>✓</span> Best: {lab}" +
+            pl, ed = res.get("plateau") or [], res.get("edges") or {}
+            why = ""
+            if pl and len(pl) > 1:
+                why = f" (middle of {pl[0]:+d}…{pl[-1]:+d}, which all read equally well"
+                why += ")" if ed.get("low") and ed.get("high") else \
+                    "; no fall-off reached on " + ("either side" if not (ed.get("low") or ed.get("high")) else
+                                                   ("the − side" if not ed.get("low") else "the + side")) + ")"
+            self.align_result.setText(f"<span style='color:{T.OK_FG}'>✓</span> Best: {lab}{why}" +
                                       ("" if res.get("complete", True) else " (sweep incomplete)") +
                                       ". The re-read below uses it.")
             i = self.offset.findData(best)

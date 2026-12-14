@@ -1,0 +1,122 @@
+"""Head offset: the alignment edge logic on the real 2026-12-14 sweep, offset choices, and RealDrive's
+service-port head moves against a fake port."""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+
+from qicrecover.drive import offset_choices, offset_label
+from qicrecover.engine import Engine, Settings
+
+# ~/snap/sweep2, track 0 of the QIC-120 scratch tape (offset: median, p10, scored, bad)
+SWEEP2 = {-9: (30.4, 28.2, 1311, 64), -8: (31.5, 29.3, 1326, 9), -6: (33.6, 30.3, 1326, 8),
+          -4: (31.2, 29.2, 1326, 8), 0: (31.8, 29.6, 1325, 8), 4: (32.8, 29.8, 1324, 9),
+          6: (34.9, 31.9, 1323, 12), 8: (32.5, 29.9, 1321, 12), 9: (29.6, 17.5, 1206, 100)}
+
+
+class _E:
+    s = Settings()
+    _best_offset = Engine._best_offset
+
+
+def pts(d):
+    return {o: {"median": m, "p10": p, "n": n, "bad": b} for o, (m, p, n, b) in d.items()}
+
+
+def test_real_sweep_centre_is_zero_with_both_edges():
+    best, plateau, edges = _E()._best_offset(pts(SWEEP2))
+    assert best == 0 and plateau == [-8, -6, -4, 0, 4, 6, 8] and edges == {"low": True, "high": True}
+
+
+def test_capped_sweep_reports_no_edges():
+    best, plateau, edges = _E()._best_offset(pts({o: v for o, v in SWEEP2.items() if abs(o) <= 4}))
+    assert best == 0 and edges == {"low": False, "high": False}
+
+
+def test_shifted_track_moves_best():
+    # a tape written ~5 units off: the - side falls off inside the window
+    d = {-4: (25.0, 15.0, 1100, 150), -2: (30.0, 28.0, 1300, 30), 0: (32.0, 29.5, 1320, 9),
+         2: (32.0, 29.8, 1321, 8), 4: (31.5, 29.4, 1322, 9)}
+    best, plateau, edges = _E()._best_offset(pts(d))
+    assert plateau == [0, 2, 4] and best == 2 and edges == {"low": True, "high": False}
+
+
+def test_offset_choices():
+    assert offset_choices({"head_offset_steps": 2}) == [-2, -1, 0, 1, 2]
+    real = {"head_offset_steps": 4, "head_offset_step": 2, "head_offset_unit": "unit",
+            "head_offset_unit_steps": 2.375}
+    assert offset_choices(real) == [-4, -2, 0, 2, 4]
+    assert offset_choices({}) == [0]
+    assert offset_label(4, real) == "+4 units (≈+9.5 steps)"
+    assert offset_label(-1, {}) == "-1 step"
+
+
+class FakePort:
+    """Just enough of the firmware: $3711 offset, $3714 unit, table, $2009/$36FF stepper, $0066 track."""
+
+    def __init__(self):
+        self.mem = {0x3713: 14, 0x3714: 38, 0x0066: 0, 0x0064: 4, 0x0068: 4, 0x007E: 4}
+        self.off, self.step = 0, 1733
+        self.table0 = 27728
+        self.calls = []
+
+    def peek(self, a):
+        w = {0x3711: self.off & 0xFFFF, 0x2009: self.step, 0x36FF: self.step, 0x3719: self.table0}
+        for base, v in w.items():
+            if a in (base, base + 1):
+                return (v >> 8) if a == base else (v & 0xFF)
+        return self.mem.get(a, 0)
+
+    def peek16(self, a):
+        return (self.peek(a) << 8) | self.peek(a + 1)
+
+    def call(self, addr, bank, a=0, **k):
+        self.calls.append((addr, a))
+        if addr == 0x7A59:
+            self.off = (a - 256 if a & 0x80 else a) * self.mem[0x3714]
+        elif addr == 0x7ACF:
+            w = (self.table0 + self.off) & 0xFFFF
+            self.step = (w >> 4) + ((w >> 3) & 1)
+        return b"\x00" * 10
+
+
+def real(port):
+    from qicrecover.real import RealDrive
+    d = RealDrive()
+    d.p = port
+    return d
+
+
+def test_real_drive_offset_moves_and_returns():
+    p = FakePort()
+    d = real(p)
+    caps = d.capabilities()
+    assert offset_choices(caps) == [-4, -2, 0, 2, 4] and caps["head_offset_unit_steps"] == 2.375
+    d.seek_track(0, 4)
+    assert p.step == 1743 and d.head_offset == 4
+    d.seek_track(0, -4)
+    assert p.step == 1724
+    d.seek_track(0)
+    assert p.step == 1733 and p.off == 0
+    n = len(p.calls)
+    d.seek_track(0)                       # already there: no calls
+    assert len(p.calls) == n
+
+
+def test_real_drive_refuses():
+    import pytest
+    from qicrecover.drive import DriveError
+    p = FakePort()
+    d = real(p)
+    for bad in (lambda: d.seek_track(0, 6), lambda: d.seek_track(3)):
+        with pytest.raises(DriveError):
+            bad()
+    d.direction = "forward"
+    with pytest.raises(DriveError):
+        d.seek_track(0, 2)
+    d.direction = None
+    p.mem[0x007E] = 0x06                  # write-head offset flag set: seek path differs
+    with pytest.raises(DriveError):
+        d.seek_track(0, 2)
+    assert p.calls == []

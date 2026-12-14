@@ -67,9 +67,9 @@ these storms on every track.
 | Multi-pass merge with unique-solution CRC search | working |
 | Reverse motion (`$41`) and reverse-capture decoding | firmware command known; decoder supports `:rev`; not yet tried on the drive |
 | Live position readout during motion (`$3563`) | peek runs in the SCI interrupt, so it should work while moving — to test |
-| Head seek to track N (`$7ACF`) | routine found; needs the register-call command (`$D0`/`$D7`) — next |
+| Head seek to track N (`$7ACF`) | callable through `$D7` (`svcport.py head seek`); only track 0 used so far |
 | Slower speed index | `$2880` poke works; usable read signal at index 3–4 untested |
-| Head offset | offset terms found in `$7ACF` (`$3711`, `$3715`); to be mapped |
+| Head offset | **working** (`$7A59` + `$7ACF` through `$D7`); survives motion; in qicrecover's real backend, ±4 units |
 | Planner (map → regions → passes) | to write |
 
 ## First experiments (scratch tape only)
@@ -127,11 +127,61 @@ The same engine interlocks apply, and passes beyond the region's wear budget nee
 
 Status: steps 1 and 3 are done for the simulator. The score is in qicflux, and the manual recovery mode with
 the alignment sweep is in qicrecover (see [RECOVERY_APP.md](RECOVERY_APP.md#manual-recovery)). It uses one
-pass per offset towards the region and one back, never reaching the damage. On the real drive it waits for
-step 2.
+pass per offset towards the region and one back, never reaching the damage. Step 2 was done on 2026-12-14
+(below).
 
 Order of work:
 1. A timing-quality score in qicflux, validated on the existing captures; the same score in the simulator.
-2. On hardware: find the head-step routine, measure the step size, and test stepping while moving.
+2. On hardware: find the head-step routine, measure the step size (done 2026-12-14), and test stepping while
+   moving (still to do).
 3. The manual recovery mode and auto-alignment.
 4. Optionally, an amplitude tap.
+
+## Head offset sweeps (2026-12-14)
+
+Track 0 of the QIC-120 scratch tape, 8 s forward passes (about 1,690 blocks each) at 16 MHz, 20 s rests, one
+offset per pass. Offsets are firmware units (1 unit = 2.375 steps; tracks are about 40 steps apart). Neighbour
+tracks on this tape hold no data, so offsets beyond ±4 were safe to try here. Commands:
+
+    HEAD_WIDE=1 scripts/offset_sweep.sh ~/snap/sweep2 8 0 6 -6 8 -8 9 -9 4 -4 0
+    python3 tools/offset_quality.py ~/snap/sweep2
+
+Sweep 2 (offsets alternate sides, so slow drift cannot look like an offset effect):
+
+| Offset (units) | Steps | Failed blocks | Median q | p10 q | Missing pulses |
+| --- | --- | --- | --- | --- | --- |
+| 0 | 0 | 8 | 32.3 | 29.8 | 0 |
+| +6 | +14 | 12 | 34.9 | 31.9 | 0 |
+| −6 | −14 | 8 | 33.6 | 30.3 | 0 |
+| +8 | +19 | 12 | 32.5 | 29.9 | 0 |
+| −8 | −19 | 9 | 31.5 | 29.3 | 0 |
+| +9 | +21 | **100** | 29.6 | **17.5** | 1 |
+| −9 | −21 | **64** | 30.4 | 28.2 | 0 |
+| +4 | +10 | 9 | 32.8 | 29.8 | 0 |
+| −4 | −9 | 8 | 31.2 | 29.2 | 0 |
+| 0 | 0 | 9 | 31.4 | 29.4 | 0 |
+
+Sweep 1 (0, +4, −4, +2, −2, 0) gave the same picture inside ±4: 8–12 failed blocks and medians of 32.5–37.5.
+
+Findings:
+- **The usable window is ±8 units (±19 steps), with sharp edges between 8 and 9 units on both sides.** That is
+  about one track pitch in total: the read element is much narrower than the written track.
+- **Track 0 is centred where the firmware puts it**, within about half a unit. The + edge failed slightly harder
+  than the − edge, if anything a hair towards −.
+- **Inside the window the timing score is flat.** Medians wander about ±2 points from pass to pass whatever the
+  offset, so sweep 1's 37.5 at +4 was noise. The highest median does not find the centre. The edges do: failed
+  blocks and the 10th-percentile quality change sharply there, while the median barely moves.
+- **The 8–12 failed blocks seen at every offset belong to the tape**, not the head position.
+- **Blocks 230/231** (the brake-band spot that failed on 11 Dec) read correctly in all 16 passes but one: 231
+  failed CRC once at −8, with no missing pulses.
+
+What follows for recovery:
+- On this tape our drive and the writing drive agree on track 0, so offset re-reads will not help it. Offset
+  matters on tapes written by a drive whose head sat elsewhere: the window then shifts, and an edge comes inside
+  the range we can try.
+- **On real data tapes offsets stay within ±4 units**, the firmware's own retry range. Here ±8 read cleanly only
+  because the neighbour tracks are blank; on a full tape it puts the head halfway to the next track.
+- qicrecover's alignment sweep now finds the plateau of offsets that read as well as the cleanest one (failed
+  blocks within 1 % and p10 quality within 3 points), takes its middle, and reports whether a fall-off was
+  actually seen on each side. With ±4 on a well-aligned tape it will see none, and says so.
+

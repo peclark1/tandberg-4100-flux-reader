@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QFormLayout, QFrame, QHB
                                QMessageBox, QPlainTextEdit, QProgressBar, QScrollArea, QSizePolicy, QSpinBox,
                                QToolTip, QVBoxLayout, QWidget)
 
+from ..drive import offset_label
 from . import theme as T
 from .activity import ActivityPanel, ManualPanel
 from .recover import RecoveryCard
@@ -675,7 +676,7 @@ class MainWindow(QMainWindow):
             self.recovery.set_caps(caps)
         n = int(caps.get("head_offset_steps", 0))
         self.vary_off.setEnabled(n > 0)
-        self.vary_note.setText(f"Centre first, then up to ±{n} steps either side." if n else
+        self.vary_note.setText(f"Centre first, then up to {offset_label(n, caps).replace('+', '±')} either side." if n else
                                "Head offset isn't available on this drive yet, so attempts vary only direction.")
         if not self.busy:
             self.update_wizard()

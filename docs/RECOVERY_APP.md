@@ -67,10 +67,11 @@ still bad once its budget is used up, and the feed says how many bytes of each b
 attempt 1 is centred, then +1, −1, +2, −2 steps, alternating direction as before (plan option "Vary the head
 position"). An offset helps when the tape was written by a drive whose head sat slightly off, or when a defect
 sits near one edge of the track. It does not help with damage across the whole tape width, such as the
-brake-band zone. Status: the **simulator** supports ±2 steps. The **real drive** does not support it yet: it
-needs the head-step routine worked out (service commands $43/$44 and the seek at $7ACF) and its step size
-measured against the QIC-120 track pitch. Until then the real backend reports no offset capability and the
-plan varies only direction.
+brake-band zone. The **simulator** offers ±2 steps. The **real drive** (2026-12-14) offers −4, −2, 0, +2, +4
+firmware units (QIC-120: 1 unit = 2.375 steps, tracks about 40 steps apart), set through the service port with
+the firmware's own routines `$7A59` and `$7ACF`. ±4 is the firmware's own read-retry range; wider offsets would
+read the neighbouring track on a full tape. The head is moved only while the tape is stopped, checked against
+the expected stepper position, and put back on the track centre when the engine closes. Track 0 only for now.
 
 **Tape-slip safety stop.** After every pass the engine compares the drive's position counter with where the
 decoded blocks actually are on the tape. If the counter drifts by more than 20 counts plus 2 % of the distance
@@ -116,12 +117,18 @@ returns to the wizard. The card has two parts.
 
 **Head alignment** (only when the drive can offset the head). The engine finds a stretch of good tape just
 before the region, in the direction the head approaches it: run-up, 60 measured blocks, run-up, margin. At each
-head offset (centre, +1, −1, +2, −2) it does one pass towards the region, stopping short of it, and one pass
-back, and records the median timing quality of the good blocks. Blocks of any other damaged region inside the
-window are left out. The damaged blocks themselves are never read, and these passes do not count against the
-region's wear budget. The chart fills in as each offset is measured. The best offset is the highest median;
-when neighbouring offsets are within 1.5 points of it, the middle of that plateau wins, which is the floppy
-"centre between the fall-offs" rule. If the region is too close to an end of the tape on its approach side,
+head offset the drive offers it does one pass towards the region, stopping short of it, and one pass back,
+and records the failed blocks and the timing quality of the good blocks. Blocks of any other damaged region
+inside the window are left out. The damaged blocks themselves are never read, and these passes do not count
+against the region's wear budget. The chart fills in as each offset is measured.
+
+The best offset is the middle of the **plateau**: the offsets whose failed-block rate is within 1 % of the
+cleanest offset and whose 10th-percentile quality is within 3 points of the best. This is the floppy "centre
+between the fall-offs" rule. It does not pick the highest median, because on the real drive the median is flat
+across the whole usable window and only the edges move it (see
+[READ_STRATEGY.md](READ_STRATEGY.md#head-offset-sweeps-2026-12-14)). The result says whether a fall-off was
+actually seen on each side; when none was, the best offset is the middle of the range tried, not a measured
+centre. If the region is too close to an end of the tape on its approach side,
 the far side is used. The result is saved in the project and pre-selects the re-read offset.
 
 **Re-read.** Choose direction (track direction, forward or reverse), head offset, number of passes (1–5) and
@@ -143,8 +150,8 @@ then uses.*
 
 *One re-read pass at +1 recovered all 10 damaged blocks of the region.*
 
-**Real drive:** head offset is not available yet. The card offers re-reads at the track centre only until
-the head-step routine is worked out.
+**Real drive:** offsets −4, −2, 0, +2, +4 units on track 0 (since 2026-12-14). Not yet tried end to end in the
+app on the drive.
 
 ## Running it
 

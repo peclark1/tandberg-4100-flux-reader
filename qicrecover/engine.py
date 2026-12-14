@@ -18,7 +18,7 @@ import time
 from dataclasses import dataclass, field, asdict
 from typing import Callable, Dict, List, Optional
 
-from .drive import FORWARD, REVERSE, Cartridge, DriveBackend, DriveError
+from .drive import FORWARD, REVERSE, Cartridge, DriveBackend, DriveError, offset_choices
 
 UNREAD, GOOD, RECOVERED, BAD, BLANK = 0, 1, 2, 3, 4
 STATE_NAMES = {UNREAD: "unread", GOOD: "good", RECOVERED: "recovered", BAD: "bad", BLANK: "blank"}
@@ -54,7 +54,8 @@ class Settings:
     vary_head_offset: bool = True     # try small head offsets on later re-read attempts (if the drive can)
     jog_max_s: float = 2.0            # longest single manual jog
     align_blocks: int = 60            # good blocks measured per offset in an alignment sweep
-    align_plateau: float = 1.5        # offsets within this many quality points of the best count as equal
+    align_plateau: float = 3.0        # p10 quality within this many points of the best counts as on the plateau
+    align_bad_margin: float = 0.01    # ... and a failed-block fraction within this of the cleanest offset
     region_gap_counts: float = 40.0   # bad blocks closer than this form one region
     multipass_max_shared: int = 2     # bytes lost in every reading that the CRC search can still resolve
     poll_s: float = 0.25
@@ -408,10 +409,10 @@ class Engine:
 
     def offset_sequence(self):
         """Head offsets (in head steps) for successive re-read attempts: centre first, then either side."""
-        lim = int(self.b.capabilities().get("head_offset_steps", 0))
-        if not self.s.vary_head_offset or lim <= 0:
+        offs = offset_choices(self.b.capabilities())
+        if not self.s.vary_head_offset or len(offs) < 2:
             return [0]
-        return [o for o in (0, 1, -1, 2, -2) if abs(o) <= lim]
+        return sorted(offs, key=lambda o: (abs(o), -o))          # 0, +a, -a, +b, -b
 
     def run_plan(self):
         self._need_cart()
@@ -608,8 +609,7 @@ class Engine:
                         "the tape")
 
     def offsets_available(self):
-        lim = int(self.b.capabilities().get("head_offset_steps", 0))
-        return [o for o in (-2, -1, 0, 1, 2) if abs(o) <= lim]
+        return offset_choices(self.b.capabilities())
 
     def measure_alignment(self, region: int, offsets: Optional[List[int]] = None):
         """Score the timing quality of good tape just before a damaged region at each head offset, and pick
@@ -650,47 +650,80 @@ class Engine:
                     qs[leg] = []
                     for rd in self.last_readings:
                         p = self.cart.block_position(rd.track, rd.addr)
-                        if rd.ok and rd.quality >= 0 and lo <= p <= hi and \
-                                not any(a - 3 <= p <= b + 3 for a, b in win["skip"]):
-                            qs[leg].append(rd.quality)
-                both = sorted(qs["toward"] + qs["back"])
-                med = both[len(both) // 2] if both else None
-                results[o] = {"median": med, "n": len(both),
-                              "toward": (sorted(qs["toward"])[len(qs["toward"]) // 2] if qs["toward"] else None),
-                              "back": (sorted(qs["back"])[len(qs["back"]) // 2] if qs["back"] else None)}
+                        if lo <= p <= hi and not any(a - 3 <= p <= b + 3 for a, b in win["skip"]):
+                            qs[leg].append(rd)
+                results[o] = self._align_point(qs["toward"], qs["back"])
                 self.emit({"event": "alignment_point", "region": r.id, "offset": o, **results[o]})
+                v = results[o]
                 self.log(f"alignment region {r.id}, offset {o:+d}: median quality "
-                         + (f"{med:.1f}" if med is not None else "n/a") + f" over {len(both)} good blocks")
+                         + (f"{v['median']:.1f}, p10 {v['p10']:.1f}" if v["median"] is not None else "n/a")
+                         + f" over {v['n']} good blocks, {v['bad']} failed, {v['missing']} with missing pulses")
         except Paused:
             self._activity("paused", "Paused", "Alignment sweep paused; measured offsets are kept.")
         except Stopped:
             self._activity("stopped", "Stopped", "Tape stopped; measured offsets are kept.")
         except Interlock as e:
             self._interlocked(None, e)
-        best = self._best_offset(results)
+        best, plateau, edges = self._best_offset(results)
         res = {"region": r.id, "track": r.track, "toward": win["toward"],
                "offsets": {str(k): v for k, v in sorted(results.items())}, "best": best,
+               "plateau": plateau, "edges": edges,
                "complete": len(results) == len(order), "time": time.time()}
         self.alignment[self._align_key(r)] = res
         self._save()
         if best is not None and res["complete"]:
-            meds = ", ".join(f"{o:+d}: {v['median']:.0f}" if o else f"0: {v['median']:.0f}"
+            meds = ", ".join(f"{o:+d}: {v['median']:.0f}/{v['bad']}" if o else f"0: {v['median']:.0f}/{v['bad']}"
                              for o, v in sorted(results.items()) if v["median"] is not None)
+            note = ""
+            if plateau and not (edges["low"] and edges["high"]):
+                side = "either side" if not (edges["low"] or edges["high"]) else \
+                    ("the - side" if not edges["low"] else "the + side")
+                note = (f" No fall-off found on {side} within the offsets this drive allows, so the best offset is "
+                        "the middle of what could be tried, not a measured centre.")
             self._activity("done", f"Alignment measured: best head offset {best:+d}" if best else
-                           "Alignment measured: best on the track centre", f"Median timing quality by offset: {meds}")
+                           "Alignment measured: best on the track centre",
+                           f"Median quality / failed blocks by offset: {meds}.{note}")
         self.emit({"event": "alignment", **res})
         return res
 
+    @staticmethod
+    def _align_point(toward, back):
+        """Summarise the readings of good tape at one offset. Measured on the real drive (2026-12-14, docs/
+        READ_STRATEGY.md): the median timing quality stays flat across the whole usable window and only
+        drops at its edges, so the edges are what is measured - failed blocks, missing pulses and the
+        10th-percentile quality - not the highest median."""
+        def med(v):
+            v = sorted(v)
+            return v[len(v) // 2] if v else None
+        rds = toward + back
+        good = sorted(r.quality for r in rds if r.ok and r.quality >= 0)
+        return {"median": med(good), "p10": (good[len(good) // 10] if good else None), "n": len(good),
+                "bad": sum(1 for r in rds if not r.ok), "missing": sum(1 for r in rds if r.missing_pulses > 0),
+                "toward": med([r.quality for r in toward if r.ok and r.quality >= 0]),
+                "back": med([r.quality for r in back if r.ok and r.quality >= 0])}
+
     def _best_offset(self, results):
-        """Best = highest median quality. When several offsets are within align_plateau of it, take the
-        middle of that plateau (as with floppy head alignment: the centre between the fall-offs)."""
-        pts = {o: v["median"] for o, v in results.items() if v["median"] is not None and v["n"] >= 5}
+        """Floppy-style alignment: find the offsets that read as well as the cleanest one (the plateau), and
+        take the middle of the plateau - the centre between the fall-offs. Returns (best, plateau, edges);
+        edges says whether a fall-off was actually seen below and above the plateau."""
+        pts = {o: v for o, v in results.items() if v.get("median") is not None and v["n"] >= 5}
         if not pts:
-            return None
-        top = max(pts.values())
-        plateau = sorted(o for o, q in pts.items() if q >= top - self.s.align_plateau)
+            return None, [], {"low": False, "high": False}
+        frac = {o: v["bad"] / (v["n"] + v["bad"]) for o, v in pts.items()}
+        p10 = {o: (v["p10"] if v.get("p10") is not None else v["median"]) for o, v in pts.items()}
+        cleanest, top = min(frac.values()), max(p10.values())
+        ok = {o for o in pts if frac[o] <= cleanest + self.s.align_bad_margin and p10[o] >= top - self.s.align_plateau}
+        order = sorted(results)
+        anchor = max(ok, key=lambda o: (p10[o] - 50 * frac[o], -abs(o)))
+        i = j = order.index(anchor)            # the contiguous run of plateau offsets around the anchor
+        while i > 0 and order[i - 1] in ok:
+            i -= 1
+        while j < len(order) - 1 and order[j + 1] in ok:
+            j += 1
+        plateau = order[i:j + 1]
         mid = (plateau[0] + plateau[-1]) / 2
-        return min(plateau, key=lambda o: (abs(o - mid), abs(o)))
+        best = min(plateau, key=lambda o: (abs(o - mid), abs(o)))
+        return best, plateau, {"low": i > 0, "high": j < len(order) - 1}
 
     def manual_reread(self, region: int, direction: str = "auto", offset: int = 0, passes: int = 1,
                       alternate: bool = True, confirm_over_budget: bool = False):

@@ -48,6 +48,27 @@ class DriveError(RuntimeError):
     pass
 
 
+def offset_choices(caps: dict) -> List[int]:
+    """Head offsets a backend offers, in its own units, centre included. `head_offset_steps` is the largest
+    offset either side, `head_offset_step` the spacing (the real drive moves in firmware units of ~2.4
+    stepper steps and offers -4,-2,0,+2,+4; the simulator offers -2..+2)."""
+    lim = int(caps.get("head_offset_steps", 0))
+    step = max(1, int(caps.get("head_offset_step", 1)))
+    return [o for o in range(-lim, lim + 1) if o % step == 0] or [0]
+
+
+def offset_label(o: int, caps: dict) -> str:
+    """'+4 units (≈+9.5 steps)' or '+1 step' for display."""
+    if o == 0:
+        return "0 (centre)"
+    unit = caps.get("head_offset_unit", "step")
+    per = caps.get("head_offset_unit_steps")
+    txt = f"{o:+d} {unit}{'s' if abs(o) != 1 else ''}"
+    if per and unit != "step":
+        txt += f" (≈{o * per:+.1f} steps)"
+    return txt
+
+
 class DriveBackend:
     """Primitive operations. The engine composes them and enforces the safety rules."""
 

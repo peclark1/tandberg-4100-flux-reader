@@ -207,7 +207,9 @@ were clones, serial `A50285BI`, that ignore EEPROM writes.)
    check polarity.
 5. `python3 tools/svcport.py /dev/ttyUSB0 verify` → flash bytes read through the port must match the image.
 
-Writes (`$C0`), EEPROM writes (`$C4`) and calls (`$CA`/`$D6`/`$D0`/`$D7`) are deliberately not in the client yet.
+EEPROM writes (`$C4`) and the calls `$CA`/`$D6`/`$D0` are deliberately not in the client. The `$C0` poke is used
+only by `speed fix` (one byte, `$2880`). `$D7` is used only by the `head` commands, and only to call the firmware's
+own head routines `$7A59` and `$7ACF` (see [Head positioning](#head-positioning-and-offset-2026-12-14)).
 `$8C` must never be sent.
 
 ## RAM variables (from snapshots through the port)
@@ -256,7 +258,7 @@ track 0.
 | `$7444` | bank 1 | start the capstan with speed index `$2880` (ramp tables at `$6BE1–$6D26`) |
 | `$757C`, `$709A` | bank 1 | stop; stop and wait until stopped |
 | `$71FD` / `$71B6` | bank 1 | start **forward** / **reverse** with BOT/EOT zone checks (`$2016`) |
-| `$7ACF` (A = track) | bank 1 | **seek the head to track A** (table + offsets → stepper target via `$7830`), sets `$0066` |
+| `$7ACF` (A = track) | bank 1 | **seek the head to track A** (table + offsets → stepper target via `$7830`), sets `$0066`; see [Head positioning](#head-positioning-and-offset-2026-12-14) |
 | `$0066` | RAM | **current track** |
 | `$3713` | RAM | last track index (14 on this QIC-120 cartridge = 15 tracks; 17 = QIC-150) |
 | `$205E` | RAM | the format's read/write speed index (5 here); `$2880` = speed used for the next start |
@@ -340,3 +342,71 @@ Acceptance test for any FT232R adapter (clones are common):
 1. `udevadm info -q property -n /dev/ttyUSB0 | grep ID_SERIAL_SHORT` — `A50285BI` is the common clone serial.
 2. `sudo ~/venvs/tdc/bin/python tools/ft232r_invert.py --apply`, replug, run again without `--apply`: it must
    report `invert TXD=on RXD=on`. Clones accept the write silently and keep the old value.
+
+## Head positioning and offset (2026-12-14)
+
+### The `$D7` register call
+
+`$D7` (handler `$48CB`) runs a subroutine in either bank with registers set. It takes 11 argument bytes and is
+deferred to the main loop, like the motion commands. The argument collector (bank 1 `$1E0C`) stores byte *i* at
+`$282C + (N − 1 − i)`, so in send order:
+
+| Byte | Stored at | Meaning |
+| --- | --- | --- |
+| 0, 1 | `$2836`, `$2835` | target address, low then high |
+| 2 | `$2834` | bank (0/1) |
+| 3, 4 | `$2833`, `$2832` | Y, low then high |
+| 5, 6 | `$2831`, `$2830` | X, low then high |
+| 7 | `$282F` | A |
+| 8 | `$282E` | B |
+| 9 | `$282D` | CCR bits to set |
+| 10 | `$282C` | CCR bits to clear |
+
+The reply is `00` (argument ack), then 8 register bytes and 1 more byte. `svcport.Port.call()` wraps it.
+
+### Head routines (bank 1)
+
+| Routine | Input | What it does |
+| --- | --- | --- |
+| `$7A59` | A = signed offset in units | `$3711` = A × `$3714` (sixteenths of a step). Does not move the head |
+| `$7ACF` | A = track | D = table[`$3719` + 2·track] + `$3711`; − `$3715` if `$7E` bit 1 (write-head offset); `$7CDD` adjustment if `$64` bit 0 and not `$7E` bit 0; D >>= 4 with rounding; `$7830` moves the stepper there (target `$36FF`, wait while `$7D` bit 3); `$0066` = track |
+
+| RAM | Meaning |
+| --- | --- |
+| `$2009` | stepper position now (steps) |
+| `$36FF` | stepper target |
+| `$3711` | head offset, signed, sixteenths of a step |
+| `$3713` | last track index |
+| `$3714` | one offset unit, sixteenths of a step (per format) |
+| `$3719` | track-centre table, 16-bit, sixteenths of a step |
+
+Callers of `$7A59` show how the firmware itself uses offsets:
+- `$A794`, the read-retry path, steps through the table at `$A7E2` = 0, 0, −4, −4, +4, +4.
+- When `$64` bit 0 is set it uses `$A7CE` instead: 0, 0, −4, +4, −2, +2, −6, +6, −8, +8, −3, +3, −1, +1, −5, +5,
+  −7, +7, −9, +9.
+- `$AAB8` uses −15; `$AB0C` and `$9F56` reset it to 0. `$3711` is also cleared at `$7D1B`, `$88DB`, `$9246`/`$9251`.
+
+### Values on this drive with the QIC-120 scratch cartridge
+
+After a SCSI prime read, `$3713` = 14 (15 tracks) and `$3714` = 38, so **one unit = 2.375 steps**. Flags `$64`,
+`$68` and `$7E` were all `04`; bit 2 is not tested in the seek path. Before the cartridge is identified the drive
+holds QIC-525 defaults (`$3713` = 25, `$3714` = 36).
+
+Track centres (steps): 0:1733 1:1689 2:2058 3:2014 4:1652 5:1607 6:1977 7:1933 8:1814 9:1770 10:1896 11:1851
+12:2139 13:2095 14:1570. Neighbouring tracks are 37–45 steps apart (about 40 on average); each odd track sits
+44 steps from its even partner.
+
+### Tests on the drive
+
+`svcport.py head offset N --yes` calls `$7A59` with N, then `$7ACF` with the current track, and checks the
+stepper against the expected position. With the tape stopped, every move matched: +4 → 1743, −4 → 1724, 0 →
+1733, ±6 → ±14 steps, ±8 → ±19, ±9 → ±21.
+
+**The offset survives motion.** The motor start (`$40`) does not re-seek: `head status` after each 8 s pass showed
+the stepper still at the offset position. `service_motion_capture.sh` takes `HEAD_OFFSET=N` (and `HEAD_WIDE=1`
+for ±9), sets it after the rewind, refuses to move the tape unless the head reports OK, and puts it back to 0
+at the end. `scripts/offset_sweep.sh` runs a series of these passes with rests; `tools/offset_quality.py`
+decodes and scores them. Results are in [READ_STRATEGY.md](READ_STRATEGY.md#head-offset-sweeps-2026-12-14).
+
+Not yet tested: `$7ACF` with other tracks, and stepping the head while the tape is moving.
+
