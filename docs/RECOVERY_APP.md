@@ -203,8 +203,8 @@ through `sigrok-cli`. What it does, and what is checked:
   15-track survey. A capture is refused when less than 3 GB is free. Decoding a whole track takes a few minutes
   on an older CPU.
 
-Tested on the drive: head offset and seek on track 0, forward passes. Not yet run end to end in the app; see
-the checklist in the commit that added this section.
+Tested on the drive: head offset and seek on track 0, forward passes. Not yet run end to end in the app: run it
+on a scratch cartridge (write-protected) before a tape that matters.
 
 ### Simulator settings
 `SimDrive` models what we measured on the real drive: QIC-120 geometry (15 tracks, serpentine; ~2.68 counter
