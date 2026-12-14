@@ -232,7 +232,9 @@ class RealDrive(DriveBackend):
             self.sig = subprocess.Popen(
                 ["sigrok-cli", "-d", "fx2lafw", "--config", f"samplerate={self.rate}", "--channels",
                  "D0,D1,D2,D3,D4", "--continuous", "-O", "binary", "-o", path],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=lf, start_new_session=True)
+                # stdin: a pipe kept open for the whole capture. With /dev/null sigrok-cli exited at once
+                # (exit 0, no data) - in continuous mode it seems to take end-of-input as "stop".
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=lf, start_new_session=True)
         t0 = time.time()
         while time.time() - t0 < 10:
             if os.path.exists(path) and os.path.getsize(path) > 8_000_000:
@@ -266,6 +268,11 @@ class RealDrive(DriveBackend):
                 self.sig.wait(10)
             except subprocess.TimeoutExpired:
                 self.sig.kill()
+        if self.sig and self.sig.stdin:
+            try:
+                self.sig.stdin.close()
+            except OSError:
+                pass
         self.sig = None
         self.cap_path = None
         return self.capture_path
