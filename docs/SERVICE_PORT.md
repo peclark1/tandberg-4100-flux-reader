@@ -410,3 +410,18 @@ decodes and scores them. Results are in [READ_STRATEGY.md](READ_STRATEGY.md#head
 
 Not yet tested: `$7ACF` with other tracks, and stepping the head while the tape is moving.
 
+
+### Position counter during motion (2026-12-14, `tools/counter_watch.py`)
+
+- `$3563` counts continuously while the tape moves: about 140 counts per 0.24 s (≈ 590 counts/s at read speed
+  index 5), up going forward, down going in reverse. It reads −120 at BOT after the prime; after a reverse run into
+  BOT it read −118.
+- Service-port peeks answer in about 16 ms during motion (4 bytes ≈ 16 ms; 5 status bytes ≈ 20 ms).
+- **Torn reads:** the four bytes are read one at a time, so a carry between them can give a wrong value
+  (2678 → 2561 → 2958). The app reads twice and takes a third read when the two disagree.
+- **The port goes quiet at BOT:** when a reverse run reached BOT and the drive stopped by itself, one peek took
+  30.5 s (the serial code's break-and-retry got it through). The drive was busy with its BOT handling; the tape
+  had already stopped.
+- The motor-start command (`$40`/`$41`) answers after ~325 ms. `$007D` reads `12` going forward and `02` in reverse
+  (bit 4 = direction); `$2016` (zone) went 05 → 06 about 1 s after leaving BOT and read 03 at BOT. Neither showed a
+  "moving / stopped" flag, so the app takes "counter unchanged for 1 s" as the drive having stopped.

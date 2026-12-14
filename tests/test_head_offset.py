@@ -158,7 +158,7 @@ class MotionPort(FakePort):
 def test_drive_stop_at_eot_ends_the_pass(tmp_path):
     import time
     from qicrecover import real as R
-    p = MotionPort(run_s=0.6)
+    p = MotionPort(run_s=2.5)
     d = real(p)
     cap = str(tmp_path / "c.bin")
     open(cap, "wb").close()
@@ -167,14 +167,16 @@ def test_drive_stop_at_eot_ends_the_pass(tmp_path):
     d.capture_path = d.cap_path = cap
     d.move("forward")
     t0 = time.time()
-    while d.moving():
+    while d.moving():                     # the engine's loop: moving(), sleep, position(), ...
         with open(cap, "ab") as f:        # the analyzer writing samples
             f.write(b"\0" * 1600)
-        time.sleep(0.05)
-        assert time.time() - t0 < 5
+        time.sleep(0.25)
+        d.position()
+        assert time.time() - t0 < 8
+    took = time.time() - t0
     assert d.ended == "drive stopped at EOT" and d.at_end
-    assert 1.4 < time.time() - t0 < 3
-    assert abs(d.position() - (R.BOT_POS + 670 * 0.6)) < 30
+    assert 3.4 < took < 4.5, took           # ran the whole 2.5 s, then 1 s of standing still
+    assert abs(d.position() - (R.BOT_POS + 670 * 2.5)) < 30
     smp = d.capture_samples[cap]
     assert len(smp) > 10 and smp[-1][1] > smp[0][1]
 
@@ -201,3 +203,14 @@ def test_start_into_the_end_is_a_zero_length_motion():
     d.move("reverse")
     assert d.moving() == "reverse" and d.end_side is None
     d.stop()
+
+
+def test_torn_counter_read_is_rejected():
+    from qicrecover.real import POS_ADDR
+    d = real(FakePort())
+    seq = iter([2678, 2561, 2683])        # the middle read tore (2026-12-14 counter_watch line 26)
+    d._peek32_once = lambda a: next(seq)
+    assert d._peek32(POS_ADDR) == 2678
+    seq2 = iter([2800, 2810])
+    d._peek32_once = lambda a: next(seq2)
+    assert d._peek32(POS_ADDR) == 2810

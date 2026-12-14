@@ -38,6 +38,7 @@ OFFSET_LIMIT = 4           # firmware units; the drive's own retries use 0,0,-4,
 FORMATS = {14: "QIC-120", 17: "QIC-150"}   # last track index ($3713) after the drive identified the cartridge
 BOT_POS = -120.0           # engine coordinate of BOT
 STALL_S = 1.0              # counter unchanged this long while moving -> the drive stopped (BOT/EOT)
+TEAR_LIMIT = 60            # counts two back-to-back counter reads may differ (~590 counts/s at read speed)
 MAX_MOTION_S = 150.0       # no single motion runs longer (a whole track is ~70 s at read speed)
 MIN_FREE = 3e9             # bytes free needed to start a capture (~16 MB/s at 16 MHz)
 
@@ -61,7 +62,7 @@ class RealDrive(DriveBackend):
         self.end_side = None         # "BOT" / "EOT" while standing there
         self.ended = None            # why the last motion ended, when the drive ended it
         self._last = (0.0, None)     # (time, raw counter) of the last poll
-        self._still_since = None
+        self._changed_at = 0.0       # time of the last real counter read that differed from the one before
 
     # --- helpers
     def _sudo(self, *cmd):
@@ -70,11 +71,21 @@ class RealDrive(DriveBackend):
         direct = os.access(self.tape, os.R_OK | os.W_OK)
         return subprocess.run(list(cmd) if direct else ["sudo", "-n", *cmd], capture_output=True, text=True)
 
-    def _peek32(self, addr):
+    def _peek32_once(self, addr):
         v = 0
         for i in range(4):
             v = (v << 8) | self.p.peek(addr + i)
         return v - (1 << 32) if v & 0x80000000 else v
+
+    def _peek32(self, addr):
+        """A 32-bit counter read byte by byte can tear while it counts (2026-12-14: 2678, 2561, 2958 - a carry
+        between the byte reads). Two reads ~16 ms apart agree within a few counts; if not, a third decides."""
+        a = self._peek32_once(addr)
+        b = self._peek32_once(addr)
+        if abs(b - a) <= TEAR_LIMIT:
+            return b
+        c = self._peek32_once(addr)
+        return sorted((a, b, c))[1]
 
     # --- API
     def open(self):
@@ -187,8 +198,11 @@ class RealDrive(DriveBackend):
         if now - self._last[0] < 0.05 and self._last[1] is not None:
             return self._last[1]
         raw = self._peek32(POS_ADDR)
+        now = time.time()                  # a read can take long: the drive ignores the port ~30 s at BOT
         if self.sig is not None and self.capture_path and os.path.exists(self.capture_path):
             self.samples.append((os.path.getsize(self.capture_path), raw))
+        if raw != self._last[1]:
+            self._changed_at = now         # change tracking on real reads only (not the 50 ms cache)
         self._last = (now, raw)
         return raw
 
@@ -204,11 +218,9 @@ class RealDrive(DriveBackend):
         BOT/EOT (counter standing still) or the motion ran implausibly long."""
         if self.direction is None:
             return None
-        now, before = time.time(), self._last[1]
-        raw = self._raw()
-        if raw != before or self._still_since is None:
-            self._still_since = now
-        elif now - self._still_since > STALL_S:
+        self._raw()
+        now = time.time()
+        if now - self._changed_at > STALL_S:
             side = "EOT" if self.direction == FORWARD else "BOT"
             self.ended = "drive stopped at " + side
             self.stop()
@@ -294,8 +306,8 @@ class RealDrive(DriveBackend):
         self.capture_dirs[cap] = direction
         self.capture_ref[cap] = self.at_end
         self.capture_samples[cap] = self.samples
-        self.at_end, self.end_side, self.ended, self._still_since = False, None, None, None
-        self.move_t0 = time.time()
+        self.at_end, self.end_side, self.ended = False, None, None
+        self.move_t0 = self._changed_at = time.time()
         self._last = (0.0, None)
         self._raw()                                       # first sample: where the motion starts
 
