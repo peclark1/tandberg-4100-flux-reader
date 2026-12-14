@@ -7,6 +7,7 @@
 #   env:   PORT=/dev/ttyUSB1  PY=~/venvs/tdc/bin/python  TAPE=/dev/nst0  RATE=16m
 #          HEAD_OFFSET=N   set the head offset (firmware units, -4..4) after the rewind, check it after the
 #                          pass, and put the head back on the track centre at the end
+#          HEAD_WIDE=1     allow offsets up to +/-9 (only on a tape with no data on the neighbouring tracks)
 #
 # No new process starts while the analyzer streams (the FX2 analyzer overflows and quits if the PC stalls).
 # Before moving the tape it reads one block over SCSI and rewinds: that sets the motor speed index ($2880) and
@@ -51,7 +52,7 @@ $SVC speed | grep -q "= \([0-9]\), next start will use (\$2880) = \1$" || \
     { echo "== motor speed index does not match the cartridge - not moving the tape"; exit 1; }
 if [ -n "$HEAD_OFFSET" ]; then
     echo "== head offset $HEAD_OFFSET units"
-    $SVC head offset "$HEAD_OFFSET" --yes > "${OUT%.bin}.head_before.txt" 2>&1
+    $SVC head offset "$HEAD_OFFSET" --yes ${HEAD_WIDE:+--wide} > "${OUT%.bin}.head_before.txt" 2>&1
     sed 's/^/   /' "${OUT%.bin}.head_before.txt" | grep -E "stepper|offset \$3711"
     grep -q ": OK$" "${OUT%.bin}.head_before.txt" || { echo "== head offset not confirmed - not moving the tape"; exit 1; }
 fi

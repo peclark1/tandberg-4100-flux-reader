@@ -3,7 +3,8 @@
 # between passes. Then decode and compare timing quality:  tools/offset_quality.py OUTDIR
 #
 #   usage: scripts/offset_sweep.sh OUTDIR [SECONDS] [OFFSETS...]     (default 8 s; offsets 0 4 -4 2 -2 0)
-#   env:   PORT, PY, TAPE, RATE as for service_motion_capture.sh; REST=20 (seconds between passes)
+#   env:   PORT, PY, TAPE, RATE as for service_motion_capture.sh; REST=20 (seconds between passes);
+#          HEAD_WIDE=1 to allow offsets up to +/-9 (only on a tape with no data on the neighbouring tracks)
 #
 # Scratch cartridge only, write-protected. Offsets are firmware units ($3714/16 steps; the drive's own read
 # retries use -4..+4). The last pass repeats offset 0 to show how repeatable the measurement is.

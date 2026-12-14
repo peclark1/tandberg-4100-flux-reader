@@ -180,9 +180,11 @@ def head(p, a):
         n = int(a.args[1])
         # QIC-120 here: 1 unit = $3714/16 = 2.4 steps, tracks ~40 steps apart; the firmware's own retries use
         # +/-4 units (~a quarter of the way to the next track). Larger offsets could read the neighbour track.
-        lim = 4 if not a.force else 9
+        lim = 9 if a.wide else 4
         if not -lim <= n <= lim:
-            sys.exit(f"offset must be -{lim}..{lim} units (the firmware's own retry range for this format)")
+            sys.exit(f"offset must be -{lim}..{lim} units" + ("" if a.wide else
+                     " (the firmware's own retry range for this format; --wide allows +/-9 on a tape with no data "
+                     "on the neighbouring tracks)"))
         r1 = p.call(0x7A59, 1, a=n & 0xFF)            # set $3711 = n * $3714
         r2 = p.call(0x7ACF, 1, a=before["track"])     # re-seek the current track with the offset applied
         print(f"set offset reply {r1.hex(' ') or '(nothing)'}; seek reply {r2.hex(' ') or '(nothing)'}")
@@ -217,6 +219,9 @@ def main():
     ap.add_argument("--force", action="store_true")
     ap.add_argument("-v", "--verbose", action="store_true", help="show every byte sent/received")
     ap.add_argument("--yes", action="store_true", help="confirm a command that moves the tape")
+    ap.add_argument("--wide", action="store_true",
+                    help="head offset: allow up to +/-9 units (about half a track: only on a tape whose "
+                         "neighbouring tracks hold no data, e.g. the track-0-only scratch tape)")
     a = ap.parse_args()
     p = Port(a.dev, a.baud, a.timeout, a.verbose)
 
