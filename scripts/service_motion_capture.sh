@@ -19,8 +19,13 @@ OUT=$(realpath -m "${1:?usage: $0 OUT.bin [SECONDS] [forward|reverse]}")
 SECS=${2:-8}
 DIR=${3:-forward}
 mkdir -p "$(dirname "$OUT")"
-PORT=${PORT:-/dev/ttyUSB1}
-PY=${PY:-$HOME/venvs/tdc/bin/python}
+PORT=${PORT:-/dev/ttyUSB0}
+if [ -z "${PY:-}" ]; then                 # first Python that has the packages: own venv, the app's, system
+    for c in "$HOME/venvs/tdc/bin/python" "$HOME/venvs/qicrecover/bin/python" python3; do
+        if command -v "$c" >/dev/null && "$c" -c 'import serial, numpy' 2>/dev/null; then PY=$c; break; fi
+    done
+    PY=${PY:-python3}
+fi
 TAPE=${TAPE:-/dev/nst0}
 RATE=${RATE:-16m}
 HEAD_OFFSET=${HEAD_OFFSET:-}

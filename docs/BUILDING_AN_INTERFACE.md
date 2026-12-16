@@ -1,0 +1,209 @@
+# Building your own interface to the TDC 4100
+
+Everything needed to read a QIC cartridge on a Tandberg TDC 4100 **without the drive's own read retries**:
+the drive moves the tape under service-port control, a USB logic analyzer records the raw read pulses, and
+software decodes them. This page is the implementer's summary; the linked documents have the evidence and
+history. The reference implementation is [`qicrecover/real.py`](../qicrecover/real.py) (about 450 lines,
+tested on the drive) together with [`tools/svcport.py`](../tools/svcport.py) (the service-port client) and the
+decoder package [`qicflux/`](../qicflux).
+
+Status (2026-12-16): proven end to end on one drive (firmware rev 07:08) with QIC-120 cartridges: whole-track
+forward and reverse passes, head seek and head offset, position counter, decode to byte-identical data.
+QIC-150 decoded from SCSI-driven reads; QIC-525 on synthetic flux only.
+
+## Safety rules (learned the hard way)
+
+- **Write-protect source cartridges (SAFE).** Nothing below enables write current, but a stray SCSI command could.
+- **Never send service command `$8C`** (keyed firmware loader). Never use `$C4` (EEPROM write).
+- **Never ground TEST (header pin 2) or pin 6 at power-up.** Never run self-test 2 or the TEST-jumper
+  erase/write codes with a cartridge you care about.
+- Do not flash firmware. `data/firmware/TDC4200-labelled_0801_CORRUPT_do-not-flash.bin` is corrupt.
+- **Never move the tape without a running capture**, and stop the tape on every exit path (errors, Ctrl-C,
+  a dead capture). Every pass over a damaged tape costs it something.
+- For SCSI reads of damaged tapes, cut the drive's retries (`scripts/set_read_retries.sh 1`); the default (24)
+  shuttles the tape over the bad spot for over a minute.
+
+## Hardware
+
+| Part | Connection | Notes |
+| --- | --- | --- |
+| FX2LP logic analyzer ("Saleae Logic" clone, sigrok `fx2lafw`) | D0 → rear-header **pin 5** (RPLSTST, raw read pulses), GND → **pin 12** | Optional D1–D4 → pins 6/7/8/10 for debugging. Pin 7 = RCLK |
+| Service port | header **pin 1** = drive OUT, **pin 3** = drive IN, **pin 12** = GND | 68HC11 SCI, **19,200 baud 8N1, both lines inverted**; pin 1 is **open-collector**: 4.7 kΩ pull-up to +5 V |
+| Service-port adapter | a plain **USB-RS232 adapter** plus three resistors/diodes - **not** a cheap USB-TTL adapter | see [the next section](#the-service-port-adapter) |
+| SCSI host adapter | to the drive's SCSI port | used only for the one-block "prime" read and rewinds (`mt`, `dd`, or sg3-utils) |
+
+Pinout diagram: [header-pinout.svg](header-pinout.svg); photos in [photos/](photos/).
+
+## The service-port adapter
+
+The drive's service port is **inverted** (idle = low, RS-232 polarity at TTL levels) and its output (pin 1)
+is **open-collector**. Measured on the drive: both lines at 0 V when idle; with a 4.7 kΩ pull-up, pin 1 idles
+at 0.11 V. So an ordinary USB-TTL serial adapter (idle high) does not talk to it as it is.
+
+### Cheap FTDI adapters do not work
+
+The usual fix for inverted lines is an FTDI FT232R adapter with TXD and RXD inverted in its EEPROM
+(`tools/ft232r_invert.py --apply`). **All three FT232R adapters tried were clones** (USB serial number
+`A50285BI`, the common clone serial): they **accept the EEPROM write without an error and keep the old
+setting**, so the lines stay non-inverted. Adapters based on CH340, CP2102 or PL2303 cannot invert at all.
+
+If you do want a USB-TTL adapter, it must be a **genuine** FTDI part (e.g. FTDI TTL-232R-5V, SparkFun
+DEV-09718, Adafruit FTDI Friend at 5 V), and it must pass this test:
+
+1. `udevadm info -q property -n /dev/ttyUSB0 | grep ID_SERIAL_SHORT` - `A50285BI` means a clone: stop here.
+2. `sudo python3 tools/ft232r_invert.py --apply`, unplug and replug, then run `sudo python3 tools/ft232r_invert.py`
+   again: it must report `invert TXD=on RXD=on`. A clone still reports the old values.
+
+Pin 1 still needs the 4.7 kΩ pull-up to +5 V, and a 1 kΩ resistor in series with TX is cheap protection.
+
+### What works: a plain USB-RS232 adapter
+
+RS-232 signals are already inverted relative to TTL, and RS-232 receivers switch at about +1 V, so any
+ordinary USB-to-RS232 (DB9) adapter talks to the drive directly. It needs a pull-up on the drive's output
+and a clamp to keep the adapter's ±6-12 V swing off the drive's 5 V input:
+
+| Adapter DB9 pin | Signal | Connect to |
+| --- | --- | --- |
+| 2 | RXD (data in) | drive header **pin 1** (drive OUT), plus a **4.7 kΩ** resistor from pin 1 to **+5 V** |
+| 3 | TXD (data out) | **4.7 kΩ** in series, then drive header **pin 3** (drive IN). At pin 3: a **1N4148** (or 1N914) diode from pin 3 to GND, stripe towards pin 3, and another from pin 3 to +5 V, stripe towards +5 V |
+| 5 | GND | drive header **pin 12** |
+
+```
+ USB-RS232 DB9                                 TDC 4100 rear header
+
+ pin 2  RXD  <----------------+--------------  pin 1   drive OUT (open collector)
+                              |
+                            [4.7k]
+                              |
+                             +5V
+
+ pin 3  TXD  ----[4.7k]-------+-------------->  pin 3   drive IN
+                              |
+                              +--|>|-- +5V     1N4148, stripe (|) at +5V
+                              +--|<|-- GND     1N4148, stripe (|) at pin 3
+
+ pin 5  GND  ---------------------------------  pin 12  GND
+```
+
++5 V can come from the drive's power connector or any USB 5 V source, with the grounds tied together. The
+clamp keeps pin 3 between about −0.6 and +5.6 V. This is the connection that first worked (2026-12-11), after the FTDI clones failed.
+
+Then, with the drive powered and the port connected (no cartridge needed):
+
+```bash
+python3 tools/svcport.py /dev/ttyUSB0 unlock -v     # expect 00 (19,200 baud)
+python3 tools/svcport.py /dev/ttyUSB0 verify        # flash bytes read through the port must match the image
+```
+
+No reply at all usually means polarity or the missing pull-up. A reply of `94` means the port is up but
+locked (send the unlock first). Full measurements and first-contact procedure:
+[SERVICE_PORT.md](SERVICE_PORT.md#measurements).
+
+## Grounding the analyzer
+
+The analyzer's ground clip joins the drive's ground to the PC's through the USB shield. On
+2026-12-14 the analyzer stopped by itself (sigrok-cli exit 0, `SR_DF_END`, no USB error) in about 3 of 15
+long passes, **only ever while the tape was moving**, and never in 12 minutes of capture with the tape still.
+Power the drive and PC from the same strip, add a chassis-to-chassis ground wire, keep probe leads short and
+grounded right at the header. Software should still expect dropouts (see below).
+
+## The read recipe
+
+1. **Prime the drive for the cartridge** (after every power-up or cartridge change): SCSI rewind, read one
+   block, rewind (`mt -f /dev/nst0 rewind; dd if=/dev/nst0 bs=… count=1; mt rewind`). This sets the motor
+   speed index (`$2880` = `$205E`) **and** the read channel for the format, and makes the drive identify the
+   cartridge. Without it the tape runs at the wrong speed or the read channel is set for another format and
+   nothing decodes ([SERVICE_PORT.md › Speed index matters](SERVICE_PORT.md#speed-index-matters-2026-12-11)).
+   Check after priming: `$2880 == $205E` (5 on QIC-120), `$3713` = last track index (14 → QIC-120, 15 tracks;
+   17 → QIC-150).
+2. **Unlock the service port**: send `8E 55 00 AA FF 5F A0 93 6C` → reply `00`. It stays unlocked until reset.
+   Protocol summary below; full table in [SERVICE_PORT.md](SERVICE_PORT.md).
+3. **Position the head** (tape stopped): `$D7` register call of `$7A59` with A = offset (0 = centre), then of
+   `$7ACF` with A = track. Poll until stepper `$2009` (16-bit) equals the expected step. Even tracks read
+   forward (BOT → EOT), odd tracks in reverse.
+4. **Start the capture before the tape moves**, and wait until data is flowing:
+   `sigrok-cli -d fx2lafw --config samplerate=16m --channels D0,D1,D2,D3,D4 --continuous -O binary -o FILE`
+   - **16 MHz**: 24 MHz overflows while the motor runs.
+   - **Keep sigrok-cli's stdin open** (a pipe you never write to). With stdin = `/dev/null` it exits at once
+     with status 0 and no data.
+   - Binary output is one byte per sample, so the file size gives the sample count (16 MB/s; a whole track
+     is ~1.3 GB).
+5. **Move**: `$40` = forward, `$41` = reverse (deferred; reply after ~325 ms, at speed). `$42` = stop. These
+   use the drive's own BOT/EOT zone checks; the drive **stops by itself** at BOT and EOT.
+6. **While moving, poll the position counter** `$3563` (signed 32-bit, big-endian, 4 peeks): −120 at BOT,
+   about **590 counts/s** at read speed (≈ 2.7 counts per block), up forward, down in reverse.
+   - Read it twice and take a third read if they differ: the byte-wise read can tear across a carry.
+   - The drive has stopped at an end when the counter stands still (1 s is plenty).
+   - **At BOT the port goes quiet for ~30 s** while the drive does its BOT handling; keep retrying (with a BREAK
+     after framing errors, as `svcport.py` does).
+   - Also watch the capture process: if it exits while the tape moves, send `$42` at once.
+7. **Stop the capture**, then decode:
+   `python3 -m qicflux run FILE --samplerate 16e6 --channel 0 --edges rising --format qic120 -o out.tap --report out.blocks.jsonl`
+   (`FILE:rev` for a capture read against the track's direction; several captures of one tape merge).
+
+A whole QIC-120 track is ~75 s of motion. Rest the tape between passes (the app uses 20 s, 30 s before a
+direction change).
+
+## Service-port protocol in brief
+
+- First byte after reset must be `$8E` (unlock); anything else gets `$94`.
+- **Command byte, then `00` ack, then argument bytes** (16-bit values **low byte first**), then the reply:
+  status `00` = OK, data replies are `00` followed by the data.
+- Peek: `C1` → `00`, `lo hi` → `00 byte` (current bank). `D4` = peek with bank. Poke: `C0 lo hi data`.
+- Errors: `81` unknown command, `85` previous deferred command still running, `87` bad argument,
+  `82`/`92` not allowed now, `8A` refused. After `80/84/86/8F` (overrun/framing) the firmware ignores input
+  until a **BREAK**.
+- **`$D7` call with registers** (11 argument bytes, send order): target lo, target hi, bank, Y lo, Y hi,
+  X lo, X hi, A, B, CCR-set mask, CCR-clear mask. Reply `00` + 8 register bytes + 1 byte. Deferred.
+  `svcport.Port.call(addr, bank, a=…)` wraps it.
+
+## Key numbers (QIC-120 cartridge, firmware 07:08)
+
+| Item | Value |
+| --- | --- |
+| Bit cell | 833 ns nominal (834.2 measured, speed 99.9 %) |
+| First block after starting at BOT | ~1.57 s of capture (lead-in ≈ 860 counts) |
+| Blocks per second | ~220–260 |
+| Head offset unit (`$3714`) | 38/16 = **2.375 stepper steps** per firmware unit |
+| Track centres (steps) | 0:1733 1:1689 2:2058 3:2014 4:1652 5:1607 6:1977 7:1933 8:1814 9:1770 10:1896 11:1851 12:2139 13:2095 14:1570 |
+| Usable head-offset window | ±8 units on a tape with blank neighbour tracks; use **±4** (the firmware's own retry range) on full tapes |
+| Prime state | `$2880` = `$205E` = 5 |
+
+RAM map used: `$0066` current track · `$2009` stepper now · `$36FF` stepper target · `$3711` head offset
+(1/16 step) · `$3713` last track · `$3714` offset unit · `$3719` track-centre table · `$3563` position ·
+`$2016` zone (3 at BOT) · `$205E`/`$2880` speed index · `$007D` bit 4 = direction.
+
+## Writing the software: what to plan for
+
+- **Capture dropouts.** Keep what the partial capture holds, stop the tape, restart the capture, carry on
+  in the same direction from where the tape stopped. Then treat block numbers missing between good blocks
+  as damage to re-read. (`qicrecover/engine.py: _pass`, `_mark_missing`.)
+- **Blocks that never appear.** A block whose header is unreadable leaves no trace in the decode; only the
+  gap in block numbers shows it.
+- **Rewritten blocks.** A block that failed the drive's read-after-write check is written again further on;
+  the first copy reads bad, the second good.
+- **Real track length is longer than the nominal estimate**: let the drive's own stop define EOT.
+- **CPU baseline (x86):** numpy ≥ 2.4 and PySide6 ≥ 6.10 wheels need x86-64-v2 (SSE4.2); see
+  [RECOVERY_APP.md › Install](RECOVERY_APP.md#install-ubuntudebian).
+
+## Where things are
+
+| Path | What |
+| --- | --- |
+| [`tools/svcport.py`](../tools/svcport.py) | service-port client: unlock, peek/dump, motion, speed, head (status/offset/seek) |
+| [`qicrecover/real.py`](../qicrecover/real.py) | complete drive backend: prime, capture, motion, end detection, counter, head, decode |
+| [`qicflux/`](../qicflux) | decoder: flux → GCR → blocks → SIMH `.tap`, tracking PLL, multi-pass repair |
+| [`scripts/service_motion_capture.sh`](../scripts/service_motion_capture.sh) | one captured service-controlled pass (env `PORT`, `HEAD_OFFSET`) |
+| [`scripts/service_pass_pair.sh`](../scripts/service_pass_pair.sh) | forward pass, rest, reverse pass |
+| [`tools/counter_watch.py`](../tools/counter_watch.py), [`tools/capture_soak.py`](../tools/capture_soak.py) | measure the counter in motion; soak-test the capture |
+| [SERVICE_PORT.md](SERVICE_PORT.md) | protocol, command table, RAM map, motion and head findings |
+| [READ_STRATEGY.md](READ_STRATEGY.md) | how to read damaged cartridges; head-offset sweeps |
+| [RECOVERY_APP.md](RECOVERY_APP.md) | the qicrecover wizard (uses all of the above) |
+| [DESIGN.md](DESIGN.md), [FIRST_CAPTURE.md](FIRST_CAPTURE.md) | tape format facts, first captures, decoder design |
+
+## Open questions
+
+- Other firmware revisions: addresses above are from rev 07:08 and may differ.
+- Header pins 4, 8 and 10 are not identified.
+- A slower tape speed index for gentler re-reads is untested.
+- Head stepping while the tape moves is untested.

@@ -12,6 +12,16 @@ retry passes. QIC-525 decoding is tested on synthetic flux only (no QIC-525 cart
 **2026-12-11: first read pass with no SCSI command** — the drive's service port moved the tape and 1,643
 blocks decoded from one continuous, retry-free pass ([docs/SERVICE_PORT.md](docs/SERVICE_PORT.md)).
 
+**2026-12-14: whole tracks, both directions, under app control.** Head seek and head offset through the
+service port, full-length forward and reverse passes ended by the drive's own BOT/EOT stop, the position counter
+read during motion, and the guided recovery app running a real survey.
+
+**Building your own interface? Start with [docs/BUILDING_AN_INTERFACE.md](docs/BUILDING_AN_INTERFACE.md)**:
+hardware hookup, the read recipe, the service-port protocol, key numbers and pitfalls in one place.
+**Service-port adapter:** use a plain USB-RS232 (DB9) adapter with a pull-up and a diode clamp; cheap FT232R
+"FTDI" clones (serial `A50285BI`) silently ignore the EEPROM setting that inverts the lines, and CH340/CP2102/
+PL2303 adapters cannot invert at all ([wiring](docs/BUILDING_AN_INTERFACE.md#the-service-port-adapter)).
+
 - Visual report (flux trace → bits → bytes, pulse timing, tape speed, decoded block): open
   [docs/showcase/flux-capture-report.html](docs/showcase/flux-capture-report.html) after downloading it
   (GitHub shows HTML as source).
@@ -81,14 +91,17 @@ sg3-utils (drive scripts), sigrok-cli.
 | Path | What |
 |---|---|
 | `qicflux/` | decoder: `fluxio` (sigrok / QFX / CSV import), `pll` (clock recovery), `dpll` (tracking PLL), `blocks` (sync, GCR, CRC), `ecc` (self-calibrating RS frame ECC), `assemble` (merge, multi-pass repair, logical rebuild), `simh` (.tap), `synth` (test generator), `cli` |
-| `qicrecover/` | guided recovery app: `drive` (backend API), `sim` (simulated drive), `real` (TDC 4100, experimental), `engine` (workflow + interlocks), `server` (JSON-lines engine process), `gui/` (PySide6) |
+| `qicrecover/` | guided recovery app: `drive` (backend API), `sim` (simulated drive), `real` (TDC 4100 via service port + FX2 analyzer), `engine` (workflow + interlocks), `server` (JSON-lines engine process), `gui/` (PySide6) |
 | `tests/` | `test_roundtrip.py` (synthetic end-to-end, QIC-150 and QIC-525), `test_multipass.py` (multi-pass CRC repair), `test_recover_engine.py` (recovery workflow and interlocks on the simulator) |
 | `scripts/capture_tape_read.sh` | whole-tape capture with the FX2 analyzer (rewind → capture streaming → `dd`) |
 | `scripts/set_read_retries.sh` | lower the drive's read retry count (MODE SELECT page 01h, not saved) |
 | `scripts/drive_dump.sh` | inquiry, mode pages, READ BUFFER IDs 1–6 (firmware, EEPROM, RAM, registers) |
 | `scripts/passive_read.sh` | simple drive read for use alongside a manual capture |
 | `tools/sigrok_capture.sh`, `tools/qfx_capture.py` | manual capture (FX2 / Teensy) |
-| `tools/svcport.py` | service-port client (unlock, peek, dump, verify; read-only) |
+| `tools/svcport.py` | service-port client (unlock, peek, dump, verify, motion, speed, head status/offset/seek) |
+| `scripts/service_motion_capture.sh`, `scripts/service_pass_pair.sh` | captured passes moved by the service port (no SCSI read, no retries) |
+| `scripts/install_qicrecover.sh` | installs the recovery app and its dependencies on Ubuntu/Debian |
+| `tools/counter_watch.py`, `tools/capture_soak.py`, `tools/offset_quality.py` | measurement tools: counter in motion, capture soak test, head-offset sweep scoring |
 | `tools/fwcrc.py`, `tools/hc11dis.py` | firmware CRC verify/re-stamp; bank-aware 68HC11 disassembly |
 | `tools/make_pinout_svg.py` | regenerates `docs/header-pinout.svg` |
 | `firmware/qicflux_t41/` | Teensy 4.1 timestamp capturer (reference design, untested) |
@@ -98,6 +111,8 @@ sg3-utils (drive scripts), sigrok-cli.
 ## Safety rules
 
 - Source cartridges always write-protected (SAFE).
+- Never send service-port command `$8C` (keyed firmware loader) or `$C4` (EEPROM write).
+- Never move the tape without a running capture; stop it on every exit path.
 - Never ground TEST (pin 2) or pin 6 at power-up; never run self-test 2 or the TEST-jumper erase/write codes
   with a source tape in the drive.
 - Never download `data/firmware/TDC4200-labelled_0801_CORRUPT_do-not-flash.bin` to a drive (its CRC fails).
