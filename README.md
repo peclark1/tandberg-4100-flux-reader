@@ -20,7 +20,8 @@ read during motion, and the guided recovery app running a real survey.
 hardware hookup, the read recipe, the service-port protocol, key numbers and pitfalls in one place.
 **Service-port adapter:** use a plain USB-RS232 (DB9) adapter with a pull-up and a diode clamp; cheap FT232R
 "FTDI" clones (serial `A50285BI`) silently ignore the EEPROM setting that inverts the lines, and CH340/CP2102/
-PL2303 adapters cannot invert at all ([wiring](docs/BUILDING_AN_INTERFACE.md#the-service-port-adapter)).
+PL2303 adapters cannot invert at all ([wiring](docs/BUILDING_AN_INTERFACE.md#the-service-port-adapter);
+[how to tell whether an FT232R adapter is programmable](docs/BUILDING_AN_INTERFACE.md#how-to-tell-whether-an-ft232r-adapter-can-be-programmed)).
 
 - Visual report (flux trace → bits → bytes, pulse timing, tape speed, decoded block): open
   [docs/showcase/flux-capture-report.html](docs/showcase/flux-capture-report.html) after downloading it

@@ -48,13 +48,58 @@ The usual fix for inverted lines is an FTDI FT232R adapter with TXD and RXD inve
 setting**, so the lines stay non-inverted. Adapters based on CH340, CP2102 or PL2303 cannot invert at all.
 
 If you do want a USB-TTL adapter, it must be a **genuine** FTDI part (e.g. FTDI TTL-232R-5V, SparkFun
-DEV-09718, Adafruit FTDI Friend at 5 V), and it must pass this test:
+DEV-09718, Adafruit FTDI Friend at 5 V). Pin 1 still needs the 4.7 kΩ pull-up to +5 V, and a 1 kΩ resistor
+in series with TX is cheap protection.
 
-1. `udevadm info -q property -n /dev/ttyUSB0 | grep ID_SERIAL_SHORT` - `A50285BI` means a clone: stop here.
-2. `sudo python3 tools/ft232r_invert.py --apply`, unplug and replug, then run `sudo python3 tools/ft232r_invert.py`
-   again: it must report `invert TXD=on RXD=on`. A clone still reports the old values.
+### How to tell whether an FT232R adapter can be programmed
 
-Pin 1 still needs the 4.7 kΩ pull-up to +5 V, and a 1 kΩ resistor in series with TX is cheap protection.
+Genuine and clone FT232R chips look the same to the computer: both show up as `0403:6001 Future Technology
+Devices International ... FT232 Serial (UART) IC` in `lsusb`, and both use the same driver. The only
+reliable test is to write the invert setting and see whether it stays. Plug in **one** FT232R adapter at a
+time (the tool works on the first one it finds).
+
+1. **Look at the serial number** (a quick hint, not proof):
+
+   ```bash
+   ls /dev/serial/by-id/          # usb-FTDI_FT232R_USB_UART_<SERIAL>-if00-port0
+   udevadm info -q property -n /dev/ttyUSB0 | grep ID_SERIAL_SHORT
+   ```
+
+   `A50285BI` is the serial number shared by many clones, including all three that failed here: treat that
+   adapter as a clone. Any other serial still has to pass the next steps.
+
+2. **Read the current setting** (needs `pyusb`: `pip install pyusb` in the Python you use; run it with sudo
+   so it can open the USB device):
+
+   ```bash
+   sudo ~/venvs/qicrecover/bin/python tools/ft232r_invert.py
+   ```
+
+   It prints `invert TXD=off RXD=off (now)` for a normal adapter and ends with `dry run - add --apply to
+   write`. If it says `current EEPROM checksum does not match - refusing to write`, the settings memory is
+   not in the format a genuine FT232R uses: do not use that adapter.
+
+3. **Write the invert setting**:
+
+   ```bash
+   sudo ~/venvs/qicrecover/bin/python tools/ft232r_invert.py --apply
+   ```
+
+   Clones accept this without an error, so a successful write proves nothing yet.
+
+4. **Unplug the adapter, plug it back in, and read the setting again** (step 2's command):
+
+   | Result | Meaning |
+   | --- | --- |
+   | `invert TXD=on RXD=on (now)` | **genuine, programmable**: the setting was kept |
+   | `invert TXD=off RXD=off (now)` | **clone**: it ignored the write - use the USB-RS232 adapter instead |
+
+5. **Confirm with a meter** (independent of any software): with the adapter plugged in and nothing
+   connected, measure its TX pin against its GND. A normal adapter idles **high** (about 5 V or 3.3 V); an
+   inverted one idles **low** (about 0 V), which is what the drive expects.
+
+To put an adapter back to normal: `sudo ~/venvs/qicrecover/bin/python tools/ft232r_invert.py --off --apply`,
+then unplug and replug.
 
 ### What works: a plain USB-RS232 adapter
 

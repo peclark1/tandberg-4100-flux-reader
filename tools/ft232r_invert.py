@@ -4,10 +4,13 @@ sequence (USB reset, poll modem status, latency timer 0x77, then word writes), c
 checksum word. Dry run unless --apply. Needs pyusb; run with sudo; the ftdi_sio driver is detached and
 re-attached automatically.
 
-    sudo ~/venvs/tdc/bin/python tools/ft232r_invert.py              # show current state, plan only
-    sudo ~/venvs/tdc/bin/python tools/ft232r_invert.py --apply      # invert TXD+RXD
-    sudo ~/venvs/tdc/bin/python tools/ft232r_invert.py --off --apply   # back to normal
-Unplug and replug the adapter afterwards, then run again without --apply to check.
+    sudo ~/venvs/qicrecover/bin/python tools/ft232r_invert.py              # show current state, plan only
+    sudo ~/venvs/qicrecover/bin/python tools/ft232r_invert.py --apply      # invert TXD+RXD
+    sudo ~/venvs/qicrecover/bin/python tools/ft232r_invert.py --off --apply   # back to normal
+(any Python with pyusb installed). Unplug and replug the adapter afterwards, then run again without --apply:
+a genuine FT232R now reports "invert TXD=on RXD=on"; a clone (common serial A50285BI) accepts the write
+silently and still reports "off". See docs/BUILDING_AN_INTERFACE.md, "How to tell whether an FT232R adapter
+can be programmed".
 """
 import argparse
 import sys
