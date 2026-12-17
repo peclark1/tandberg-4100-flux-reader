@@ -104,7 +104,8 @@ flowchart LR
 
 ### Tier 1 — FX2LP analyzer at 24 MHz (~$10)
 
-Dmitry Brant's hardware; `tools/sigrok_capture.sh`. D0 = FLUX, D1 = RCLK, D2 = RDTST, D3 = write gate. ~10 samples per QIC-525 cell, ~20 per QIC-150 cell. ~24 MB/s → ~2.4 GB per 100 s track, ~60 GB per full QIC-525 tape.
+Dmitry Brant's hardware; `tools/sigrok_capture.sh`. (Planned channel use; the wiring actually used is
+D0 → pin 5 RPLSTST, D1 → 6, D2 → 7 RCLK, D3 → 8, D4 → 10, GND → 12: see [FIRST_CAPTURE.md](FIRST_CAPTURE.md).) ~10 samples per QIC-525 cell, ~20 per QIC-150 cell. ~24 MB/s → ~2.4 GB per 100 s track, ~60 GB per full QIC-525 tape.
 
 ### Tier 2 — Teensy 4.1 timestamp capturer
 

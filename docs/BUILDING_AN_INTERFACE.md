@@ -27,7 +27,7 @@ QIC-150 decoded from SCSI-driven reads; QIC-525 on synthetic flux only.
 
 | Part | Connection | Notes |
 | --- | --- | --- |
-| FX2LP logic analyzer ("Saleae Logic" clone, sigrok `fx2lafw`) | D0 → rear-header **pin 5** (RPLSTST, raw read pulses), GND → **pin 12** | Optional D1–D4 → pins 6/7/8/10 for debugging. Pin 7 = RCLK |
+| FX2LP logic analyzer ("Saleae Logic" clone, USB 0925:3881, sigrok `fx2lafw`) | D0 → rear-header **pin 5** (RPLSTST, raw read pulses), GND → **pin 12** | Optional D1–D4 → pins 6/7/8/10 for debugging. Pin 7 = RCLK. Check the hookup: `tools/analyzer_check.py` |
 | Service port | header **pin 1** = drive OUT, **pin 3** = drive IN, **pin 12** = GND | 68HC11 SCI, **19,200 baud 8N1, both lines inverted**; pin 1 is **open-collector**: 4.7 kΩ pull-up to +5 V |
 | Service-port adapter | a plain **USB-RS232 adapter** plus three resistors/diodes - **not** a cheap USB-TTL adapter | see [the next section](#the-service-port-adapter) |
 | SCSI host adapter | to the drive's SCSI port | used only for the one-block "prime" read and rewinds (`mt`, `dd`, or sg3-utils) |
@@ -144,6 +144,35 @@ No reply at all usually means polarity or the missing pull-up. A reply of `94` m
 locked (send the unlock first). Full measurements and first-contact procedure:
 [SERVICE_PORT.md](SERVICE_PORT.md#measurements).
 
+## Analyzer wiring and hookup check
+
+As wired on this drive since 2026-12-10 (Dupont leads on the rear service header; odd pins are the top row):
+
+| Analyzer | Wire | Header pin | Signal | Idle (cartridge in, tape stopped) |
+| --- | --- | --- | --- | --- |
+| D0 | yellow | 5 | **RPLSTST: flux pulses** (the one the decoder needs) | low |
+| D1 | green | 6 | unknown, likely BOOT input: **never ground it** | high |
+| D2 | blue | 7 | RCLK, the drive's read clock | free-running ~935 kHz; locks to ~1.15–1.2 MHz on data |
+| D3 | purple | 8 | pulse bursts during reads, unidentified | low |
+| D4 | white | 10 | high while good blocks pass (block-valid) | high |
+| GND | | 12 | ground (even pins 12–20 are all ground) | |
+
+After connecting it (drive powered, cartridge in, tape stopped):
+
+```bash
+python3 tools/analyzer_check.py      # 1 s capture; every channel should say OK
+```
+
+Then the real proof, a captured 8 s pass and its decode:
+
+```bash
+scripts/service_motion_capture.sh ~/snap/check.bin 8 forward
+python3 -m qicflux run ~/snap/check.bin --samplerate 16e6 --channel 0 --edges rising --format qic120 \
+        -o ~/snap/check.tap --report ~/snap/check.blocks.jsonl
+```
+
+On track 0 of the QIC-120 scratch tape this gives about 1,690 blocks.
+
 ## Grounding the analyzer
 
 The analyzer's ground clip joins the drive's ground to the PC's through the USB shield. On
@@ -241,6 +270,7 @@ RAM map used: `$0066` current track · `$2009` stepper now · `$36FF` stepper ta
 | [`scripts/service_motion_capture.sh`](../scripts/service_motion_capture.sh) | one captured service-controlled pass (env `PORT`, `HEAD_OFFSET`) |
 | [`scripts/service_pass_pair.sh`](../scripts/service_pass_pair.sh) | forward pass, rest, reverse pass |
 | [`tools/counter_watch.py`](../tools/counter_watch.py), [`tools/capture_soak.py`](../tools/capture_soak.py) | measure the counter in motion; soak-test the capture |
+| [`tools/analyzer_check.py`](../tools/analyzer_check.py) | check the analyzer hookup against the recorded idle pattern (tape stopped) |
 | [SERVICE_PORT.md](SERVICE_PORT.md) | protocol, command table, RAM map, motion and head findings |
 | [READ_STRATEGY.md](READ_STRATEGY.md) | how to read damaged cartridges; head-offset sweeps |
 | [RECOVERY_APP.md](RECOVERY_APP.md) | the qicrecover wizard (uses all of the above) |
