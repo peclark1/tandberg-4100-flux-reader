@@ -46,8 +46,14 @@ class EngineConnection(QObject):
 
     def _read(self):
         self.buf += bytes(self.sock.readAll())
-        while b"\n" in self.buf:
-            line, self.buf = self.buf.split(b"\n", 1)
+        if b"\n" not in self.buf:
+            return
+        *lines, self.buf = self.buf.split(b"\n")      # one split: a large burst is not copied once per line
+        heads = [i for i, ln in enumerate(lines) if ln.startswith(b'{"event": "head"')]
+        stale = set(heads[:-1])                        # only the newest head position matters for drawing
+        for i, line in enumerate(lines):
+            if i in stale:
+                continue
             try:
                 ev = json.loads(line)
             except ValueError:

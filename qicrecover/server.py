@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import queue
 import socketserver
 import sys
 import threading
@@ -15,6 +16,9 @@ import traceback
 
 from .drive import DriveError
 from .engine import Engine, Interlock, Settings, Stopped
+
+DROPPABLE = {"head", "detail"}   # superseded by the next one
+BACKLOG = 200                    # queued lines per client before droppable events are skipped
 
 ACTIONS = {"setup", "survey", "make_plan", "run_plan", "export", "jog", "retry", "measure_alignment",
            "manual_reread"}
@@ -29,17 +33,22 @@ class Hub:
         self.running = False
 
     def broadcast(self, ev):
+        """Queue an event for every client; never blocks. The engine calls this from its motion loop, so a
+        blocking write would stall the loop: on 2026-12-27 a GUI that stopped reading for ~10 s filled the
+        socket, the engine stalled in a write, and a positioning pass ran past its target to EOT (the STOP
+        button would not have been acted on either). Each client has its own writer thread; if one falls
+        behind, head/detail updates (superseded by the next one anyway) are dropped for it."""
         line = (json.dumps(ev) + "\n").encode()
+        droppable = ev.get("event") in DROPPABLE
         with self.lock:
-            dead = []
-            for c in self.clients:
-                try:
-                    c.wfile.write(line)
-                    c.wfile.flush()
-                except OSError:
-                    dead.append(c)
-            for c in dead:
-                self.clients.discard(c)
+            for c in list(self.clients):
+                q = getattr(c, "outq", None)
+                if q is None:
+                    continue
+                if droppable and q.qsize() > BACKLOG:
+                    c.dropped += 1
+                    continue
+                q.put(line)
 
     def busy(self):
         return self.running
@@ -73,8 +82,24 @@ class Hub:
 class Handler(socketserver.StreamRequestHandler):
     hub: Hub = None
 
+    def _writer(self):
+        while True:
+            line = self.outq.get()
+            if line is None:
+                return
+            try:
+                self.wfile.write(line)
+                self.wfile.flush()
+            except OSError:
+                with self.hub.lock:
+                    self.hub.clients.discard(self)
+                return
+
     def handle(self):
         hub = self.hub
+        self.outq = queue.Queue()
+        self.dropped = 0
+        threading.Thread(target=self._writer, daemon=True).start()
         with hub.lock:
             hub.clients.add(self)
         try:
@@ -127,6 +152,7 @@ class Handler(socketserver.StreamRequestHandler):
             with hub.lock:
                 hub.clients.discard(self)
                 last = not hub.clients
+            self.outq.put(None)
             if last and hub.engine.b.moving():
                 hub.engine.log("last client disconnected while the tape was moving - stopping", "warn")
                 hub.engine.request_stop()
