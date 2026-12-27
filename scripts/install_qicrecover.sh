@@ -49,7 +49,7 @@ say "CPU: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | xargs)"
                 || note "x86-64-v2 or newer: latest wheels"
 
 # ------------------------------------------------------------------------------------------------ system
-APT_WANT=(python3-venv sigrok-cli sigrok-firmware-fx2lafw mt-st libxcb-cursor0 fonts-inter fonts-jetbrains-mono)
+APT_WANT=(python3-venv sigrok-cli sigrok-firmware-fx2lafw mt-st sg3-utils libxcb-cursor0 fonts-inter fonts-jetbrains-mono)
 UDEV_RULE=/etc/udev/rules.d/99-qicrecover-ftdi.rules
 if [ $SYSTEM = 1 ]; then
     command -v apt-get >/dev/null || { echo "no apt-get: install ${APT_WANT[*]} yourself, then rerun with --no-system"; exit 1; }
@@ -189,22 +189,23 @@ if [ $LAUNCHER = 1 ]; then
 PYTHONPATH="$REPO\${PYTHONPATH:+:\$PYTHONPATH}" exec "$VENV/bin/python" -m qicrecover.gui "\$@"
 EOF
     chmod +x "$HOME/.local/bin/qicrecover"
-    for mode in sim real; do
+    rm -f "$HOME/.local/share/applications/qicrecover-real.desktop"
+    for mode in start sim; do
         cat > "$HOME/.local/share/applications/qicrecover-$mode.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=QIC tape recovery$([ $mode = sim ] && echo " (simulator)")
 Comment=Recover QIC cartridges with the Tandberg TDC 4100$([ $mode = sim ] && echo " - simulated drive")
-Exec=$HOME/.local/bin/qicrecover --$mode
+Exec=$HOME/.local/bin/qicrecover$([ $mode = sim ] && echo " --sim")
 Icon=media-tape
 Terminal=false
 Categories=Utility;
 EOF
     done
-    say "installed: $HOME/.local/bin/qicrecover and two menu entries (real drive, simulator)"
+    say "installed: $HOME/.local/bin/qicrecover and two menu entries (QIC tape recovery, simulator)"
     case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) note "add ~/.local/bin to PATH, or run it by its full path";; esac
 fi
 
 say "done"
 note "simulator:  qicrecover --sim"
-note "real drive: qicrecover --real --serial /dev/ttyUSB0 --project ~/qic-projects/<name>"
+note "real drive: qicrecover   (a start window asks for the port, tape device and project)"

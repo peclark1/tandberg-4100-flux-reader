@@ -297,3 +297,49 @@ def test_stop_takes_a_last_at_speed_sample(tmp_path):
     d.stop()
     smp = d.capture_samples[cap]
     assert smp[-1][2] is True and smp[-1][0] == 5000      # taken just before the stop command, while moving
+
+
+class RetryDrive:
+    """Fake sg_raw: MODE SENSE / MODE SELECT on page 01h."""
+
+    def __init__(self, retries=24, accept=True):
+        self.retries, self.accept, self.calls = retries, accept, []
+
+    def sg(self, *args):
+        from types import SimpleNamespace as NS
+        self.calls.append(args[-6])
+        if args[-6] == "1a":                                    # MODE SENSE(6)
+            out = args[args.index("-o") + 1]
+            with open(out, "wb") as f:
+                f.write(bytes([0x13, 0, 0x10, 0, 0x01, 0x0A, 0x28, self.retries, 0, 0, 0, 0, 0x10, 0, 0, 0]))
+            return NS(returncode=0, stderr="")
+        data = open(args[args.index("-i") + 1], "rb").read()    # MODE SELECT(6)
+        if self.accept:
+            self.retries = data[7]
+            return NS(returncode=0, stderr="")
+        return NS(returncode=1, stderr="sg_raw: Permission denied")
+
+
+def test_prime_sets_read_retries_to_one_first():
+    import pytest
+    from qicrecover.drive import DriveError
+    d = real(FakePort())
+    fake = RetryDrive(retries=24)
+    d._sg = fake.sg
+    assert "read retries: 1" in d.ensure_one_retry()
+    assert fake.retries == 1 and fake.calls == ["1a", "15", "1a"]
+
+    d2 = real(FakePort())
+    fake2 = RetryDrive(retries=24, accept=False)
+    d2._sg = fake2.sg
+    ran = []
+    d2._sudo = lambda *cmd: ran.append(cmd)
+    with pytest.raises(DriveError, match="could not set the drive's read retries"):
+        d2.prime()
+    assert ran == []                                            # no rewind, no read: the tape never moved
+
+    d3 = real(FakePort())
+    fake3 = RetryDrive(retries=1)
+    d3._sg = fake3.sg
+    d3.ensure_one_retry()
+    assert fake3.calls == ["1a"]                                # already 1: nothing written

@@ -119,7 +119,65 @@ class RealDrive(DriveBackend):
         return Cartridge(format=fmt, tracks=last + 1, blocks_per_track=16000,
                          track_length=int(2 * 860 + 16000 * 2.68), lead_in=860, counts_per_block=2.68)
 
+    # --- the drive's own read retries (SCSI Error Recovery mode page 01h; not saved: back to 24 at power-up) ---
+    def _sg(self, *args):
+        """sg_raw on the tape device: directly when this user may (tape group), else via sudo -n."""
+        try:
+            r = subprocess.run(["sg_raw", *args], capture_output=True, text=True)
+            if r.returncode:
+                r2 = subprocess.run(["sudo", "-n", "sg_raw", *args], capture_output=True, text=True)
+                if not r2.returncode:
+                    return r2
+            return r
+        except FileNotFoundError:
+            raise DriveError("sg_raw not found: install sg3-utils (sudo apt install sg3-utils, or rerun "
+                             "scripts/install_qicrecover.sh)")
+
+    def read_retries(self):
+        """The drive's current read retry count, or None if it cannot be read."""
+        import tempfile
+        fd, out = tempfile.mkstemp()
+        os.close(fd)
+        try:                              # MODE SENSE(6), page 01h, up to 32 bytes
+            r = self._sg("-r", "32", "-o", out, self.tape, "1a", "00", "01", "00", "20", "00")
+            data = open(out, "rb").read()
+        finally:
+            os.remove(out)
+        if r.returncode or len(data) < 8:
+            return None
+        i = 4 + data[3]                   # header, then block descriptors
+        if len(data) < i + 4 or data[i] & 0x3F != 0x01:
+            return None
+        return data[i + 3]
+
+    def set_read_retries(self, n=1):
+        """MODE SELECT(6) page 01h: TB+EER, n read retries, 16 write retries (as scripts/set_read_retries.sh)."""
+        import tempfile
+        fd, f = tempfile.mkstemp()
+        os.write(fd, bytes([0, 0, 0x10, 0, 0x01, 0x0A, 0x28, n, 0, 0, 0, 0, 0x10, 0, 0, 0]))
+        os.close(fd)
+        try:
+            return self._sg("-s", "16", "-i", f, self.tape, "15", "10", "00", "00", "10", "00")
+        finally:
+            os.remove(f)
+
+    def ensure_one_retry(self):
+        """Fail closed: the prime read happens only with the drive's read retries at 1, so a weak spot at the
+        start cannot set off the drive's stop / back up / re-read cycles."""
+        cur = self.read_retries()
+        if cur != 1:
+            r = self.set_read_retries(1)
+            cur = self.read_retries()
+            if cur != 1:
+                err = (r.stderr or "").strip().splitlines()[-1:] if r is not None else []
+                raise DriveError("could not set the drive's read retries to 1 (now "
+                                 + ("unknown" if cur is None else str(cur)) + (f": {err[0]}" if err else "")
+                                 + "). Run scripts/set_read_retries.sh 1 in a terminal, then Setup again. "
+                                 "The tape was not moved.")
+        return "drive read retries: 1 (until the drive is switched off)"
+
     def prime(self):
+        note = self.ensure_one_retry()
         for cmd in (["mt", "-f", self.tape, "rewind"],
                     ["dd", f"if={self.tape}", "of=/dev/null", "bs=512", "count=1"],
                     ["mt", "-f", self.tape, "rewind"]):
@@ -140,6 +198,7 @@ class RealDrive(DriveBackend):
         self.at_end, self.end_side = True, "BOT"
         self.cur_track = self.p.peek(0x0066)
         self._unit = None                                 # re-read the offset unit for this cartridge
+        return note
 
     def capabilities(self):
         # slow jog needs a tested slower speed index; slip check needs the counter recorded during motion.

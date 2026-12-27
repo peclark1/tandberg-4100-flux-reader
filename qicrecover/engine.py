@@ -284,7 +284,9 @@ class Engine:
             info = self.b.open()
             self.log("drive: " + ", ".join(f"{k}: {v}" for k, v in info.items()))
             self._set_state("setup", "priming (one-block SCSI read, rewind)")
-            self.b.prime()                 # also makes the drive identify the cartridge
+            note = self.b.prime()          # also makes the drive identify the cartridge
+            if note:
+                self.log(note)
             cart = self.b.cartridge()
             if self.cart and (cart.format, cart.tracks) != (self.cart.format, self.cart.tracks):
                 self._set_state("new", None)

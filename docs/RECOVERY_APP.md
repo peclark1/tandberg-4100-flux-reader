@@ -158,8 +158,9 @@ then uses.*
 
 ```bash
 scripts/install_qicrecover.sh          # asks before each step that needs sudo; --yes to skip questions
-qicrecover --sim                       # simulated drive and cartridge, nothing touches hardware
-qicrecover --real --serial /dev/ttyUSB0 --project ~/qic-projects/cart001   # experimental
+qicrecover                             # start window: real drive or simulator, service port, tape device, project
+qicrecover --sim                       # straight to the simulator
+qicrecover --real --serial /dev/ttyUSB0 --project ~/qic-projects/cart001   # no start window
 ```
 
 The installer:
@@ -211,7 +212,10 @@ Headless self-test with screenshots:
 run directly when you are in the `tape` group, otherwise through `sudo -n`), and the FX2 analyzer at 16 MHz
 through `sigrok-cli`. What it does, and what is checked:
 
-- **Setup** primes the drive (rewind, one-block SCSI read, rewind) so it sets its read speed and read channel
+- **Setup** first sets the drive's own **read retries to 1** (SCSI mode page 01h, read back to confirm; needs
+  `sg3-utils`) and refuses to read if that fails, so a weak spot at the start cannot set off the drive's
+  stop / back up / re-read cycles. The setting is not saved: the drive returns to 24 at power-up. Then it
+  primes the drive (rewind, one-block SCSI read, rewind) so it sets its read speed and read channel
   and identifies the cartridge. The format comes from the drive's last-track index: 14 = QIC-120, 17 = QIC-150.
   Anything else (not identified, or another format) stops setup with a message. The one-block read is the only
   SCSI read, and the drive's own retries apply to it.

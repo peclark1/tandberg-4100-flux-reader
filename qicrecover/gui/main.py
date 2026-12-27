@@ -871,11 +871,11 @@ class MainWindow(QMainWindow):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    g = ap.add_mutually_exclusive_group(required=True)
+    g = ap.add_mutually_exclusive_group()          # none given: the start window asks
     g.add_argument("--sim", action="store_true")
     g.add_argument("--real", action="store_true")
     g.add_argument("--connect", type=int, metavar="PORT", help="attach to a running engine")
-    ap.add_argument("--project", default=os.path.expanduser("~/qic-projects/" + time.strftime("%Y%m%d-%H%M%S")))
+    ap.add_argument("--project", help="project folder (default with --sim/--real: ~/qic-projects/<date-time>)")
     ap.add_argument("--serial", default="/dev/ttyUSB0")
     ap.add_argument("--tape", default="/dev/nst0", help="real drive: non-rewinding tape device")
     ap.add_argument("--speedup", default="40")
@@ -889,6 +889,16 @@ def main(argv=None):
     app = QApplication([sys.argv[0]] + qt_args)
     app.setApplicationName("QIC tape recovery")
     T.apply(app)
+    if not (a.sim or a.real or a.connect):
+        from .start import StartDialog
+        dlg = StartDialog()
+        if dlg.exec() != StartDialog.Accepted:
+            return 0
+        c = dlg.choice()
+        a.sim, a.real = c["mode"] == "sim", c["mode"] == "real"
+        a.serial, a.tape, a.project = c["serial"], c["tape"], c["project"]
+    if not a.project:
+        a.project = os.path.expanduser("~/qic-projects/" + time.strftime("%Y%m%d-%H%M%S"))
     proc = None
     if a.connect:
         port = a.connect
