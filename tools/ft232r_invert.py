@@ -17,6 +17,7 @@ import sys
 import time
 
 import usb.core
+import usb.util
 
 OUT, IN = 0x40, 0xC0
 RESET, POLL, LATENCY, RD, WR = 0x00, 0x05, 0x09, 0x90, 0x91
@@ -39,11 +40,29 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--apply", action="store_true", help="actually write (default: dry run)")
     ap.add_argument("--off", action="store_true", help="clear the invert bits instead of setting them")
+    ap.add_argument("--serial", help="the adapter's USB serial number (required when more than one FT232R is "
+                                     "plugged in)")
     a = ap.parse_args()
 
-    dev = usb.core.find(idVendor=0x0403, idProduct=0x6001)
-    if dev is None:
+    devs = list(usb.core.find(find_all=True, idVendor=0x0403, idProduct=0x6001))
+    if not devs:
         sys.exit("no FT232R (0403:6001) found")
+
+    def serial_of(d):
+        try:
+            return usb.util.get_string(d, d.iSerialNumber) or "?"
+        except Exception:                         # string read can fail while ftdi_sio holds the device
+            return "?"
+    found = [(serial_of(d), d) for d in devs]
+    print("FT232R adapters plugged in: " + ", ".join(sn for sn, _ in found))
+    if a.serial:
+        found = [(sn, d) for sn, d in found if sn == a.serial]
+        if not found:
+            sys.exit(f"no FT232R with serial {a.serial}")
+    elif len(found) > 1:
+        sys.exit("more than one FT232R: unplug the others, or name one with --serial")
+    sn, dev = found[0]
+    print(f"working on serial {sn}" + ("  (A50285BI = common clone serial)" if sn == "A50285BI" else ""))
     reattach = False
     if dev.is_kernel_driver_active(0):
         dev.detach_kernel_driver(0)

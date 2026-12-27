@@ -56,7 +56,7 @@ in series with TX is cheap protection.
 Genuine and clone FT232R chips look the same to the computer: both show up as `0403:6001 Future Technology
 Devices International ... FT232 Serial (UART) IC` in `lsusb`, and both use the same driver. The only
 reliable test is to write the invert setting and see whether it stays. Plug in **one** FT232R adapter at a
-time (the tool works on the first one it finds).
+time: the tool refuses to write when it sees more than one, unless you name the adapter with `--serial`.
 
 1. **Look at the serial number** (a quick hint, not proof):
 
