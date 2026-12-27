@@ -48,7 +48,8 @@ The usual fix for inverted lines is an FTDI FT232R adapter with TXD and RXD inve
 setting**, so the lines stay non-inverted. Adapters based on CH340, CP2102 or PL2303 cannot invert at all.
 
 If you do want a USB-TTL adapter, it must be a **genuine** FTDI part (e.g. FTDI TTL-232R-5V, SparkFun
-DEV-09718, Adafruit FTDI Friend at 5 V). Pin 1 still needs the 4.7 kΩ pull-up to +5 V, and a 1 kΩ resistor
+DEV-09718, Adafruit FTDI Friend at 5 V). **Confirmed working (2026-12-27): a DTECH FT232RL USB-TTL cable**
+(serial `ABBL9PZO`) kept TXD and RXD inverted after an unplug and replug. Pin 1 still needs the 4.7 kΩ pull-up to +5 V, and a 1 kΩ resistor
 in series with TX is cheap protection.
 
 ### How to tell whether an FT232R adapter can be programmed

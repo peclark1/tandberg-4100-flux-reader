@@ -338,6 +338,10 @@ cheap protection. Prefer 5 V signal levels (FTDI TTL-232R-5V, SparkFun DEV-09718
 5 V); 3.3 V FTDI parts (TTL-232R-RPi, UMFT234XF) should also work into the drive's TTL input. CH340, CP2102 and
 PL2303 adapters cannot invert.
 
+Results so far: three FT232R adapters with the clone serial `A50285BI` ignored the invert write; a **DTECH
+FT232RL** USB-TTL cable (serial `ABBL9PZO`, 2026-12-27) passed: `invert TXD=on RXD=on` after the write and an
+unplug/replug.
+
 Acceptance test for any FT232R adapter (clones are common; step-by-step version with the expected output:
 [BUILDING_AN_INTERFACE.md](BUILDING_AN_INTERFACE.md#how-to-tell-whether-an-ft232r-adapter-can-be-programmed)):
 1. `udevadm info -q property -n /dev/ttyUSB0 | grep ID_SERIAL_SHORT` — `A50285BI` is the common clone serial.
