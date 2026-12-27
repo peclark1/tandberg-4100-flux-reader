@@ -101,6 +101,7 @@ class Engine:
         self.spacing_learned = False  # counts_per_block taken from this cartridge's first surveyed track
         self.track_base = {}          # track -> tape block number before its first block (real drive; see real.py)
         self.track_top = {}           # track -> highest good tape block number seen on it
+        self.track_cal = {}           # track -> counter reference relative to BOT (real drive), across sessions
         self.state = "new"
         self.action = None
         self.stop_flag = threading.Event()
@@ -154,6 +155,7 @@ class Engine:
                 "alignment": self.alignment, "spacing_learned": self.spacing_learned,
                 "track_base": {str(k): v for k, v in self._track_base().items()},
                 "track_top": {str(k): v for k, v in self.track_top.items()},
+                "track_cal": {str(k): v for k, v in self.track_cal.items()},
                 "regions": [asdict(r) for r in self.regions]}
         with open(os.path.join(self.dir, "project.json"), "w") as f:
             json.dump(meta, f, indent=1)
@@ -175,6 +177,7 @@ class Engine:
         self.spacing_learned = meta.get("spacing_learned", False)
         self.track_base = {int(k): v for k, v in (meta.get("track_base") or {}).items()}
         self.track_top = {int(k): v for k, v in (meta.get("track_top") or {}).items()}
+        self.track_cal = {int(k): v for k, v in (meta.get("track_cal") or {}).items()}
         self.regions = [Region(**r) for r in meta.get("regions", [])]
         for (track, addr, ok, bad, src) in self.db.execute("select track, addr, ok, bad, source from readings"):
             self._merge(track, addr, bool(ok), json.loads(bad), src)
@@ -330,6 +333,8 @@ class Engine:
             if hasattr(self.b, "track_base"):          # the real drive numbers blocks across tracks
                 self.b.track_base.update(self.track_base)
                 self.b.track_top.update(self.track_top)
+            if hasattr(self.b, "set_track_cal") and self.track_cal:
+                self.b.set_track_cal(self.track_cal)
             if hasattr(self.b, "learned"):
                 self.b.learned = self.cart                # it works from what was learned about this tape
             self.drive_ready = True
@@ -565,6 +570,8 @@ class Engine:
             for k in range(max(0, left)):
                 n = r.passes + k                                    # attempt index for this region
                 d = REVERSE if (n % 2 == 0) == (self.cart.direction(r.track) == FORWARD) else FORWARD
+                if not self.b.capabilities().get("read_against_direction", True):
+                    d = self.cart.direction(r.track)
                 plan.append({"region": r.id, "track": r.track, "direction": d, "offset": offsets[n % len(offsets)],
                              "start": r.start, "end": r.end, "status": "pending"})
         self.plan = plan
@@ -1118,6 +1125,9 @@ class Engine:
             if direction == FORWARD and getattr(self.b, "end_side", None) == "EOT":
                 self._learn_size(ended_at_eot=p1)
             self._slip_check(rds, track)
+            self._follow_survey_frame(rds, track)
+            if hasattr(self.b, "track_cal"):
+                self.track_cal = self.b.track_cal()
             if kind == "survey":            # where each block really is: the reference for later slip checks
                 for r in rds:
                     c = getattr(r, "counter", float("nan"))
@@ -1146,6 +1156,25 @@ class Engine:
             self.b.sleep(step)
             left -= step
         self.emit({"event": "rest", "seconds_left": 0})
+
+    def _follow_survey_frame(self, rds, track):
+        """Keep this session's counter positions in the survey's frame. Re-reads are aimed at where the survey
+        saw the blocks (seen_at); if the counter reference for the track differs from the survey session's,
+        every window lands beside its block (2026-12-27: track 1 re-reads read ~650 good blocks each, never the
+        one they were aimed at). The constant part of (counter now - seen_at) over the good blocks of a pass is
+        that difference; slip, the part that grows along the pass, is the slip check's business."""
+        if not hasattr(self.b, "shift_cal"):
+            return
+        res = sorted(getattr(r, "counter") - self.seen_at[(track, r.addr)] for r in rds
+                     if r.ok and (track, r.addr) in self.seen_at and not math.isnan(getattr(r, "counter", float("nan"))))
+        if len(res) < 50:
+            return
+        off = res[len(res) // 2]
+        if abs(off) >= 2 * self.cart.counts_per_block:
+            self.b.shift_cal(track, off)
+            self.track_cal = self.b.track_cal()
+            self.log(f"track {track}: positions re-referenced by {off:+.0f} counts to where the survey saw the "
+                     "blocks")
 
     def _slip_check(self, rds, track):
         """Tape slip shows as the counter drifting against the blocks passing the head. The reference for each

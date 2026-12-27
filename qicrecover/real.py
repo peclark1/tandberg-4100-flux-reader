@@ -301,7 +301,9 @@ class RealDrive(DriveBackend):
         if self._unit is None and self.p:
             u = self.p.peek(0x3714)
             self._unit = u if 8 <= u <= 64 else 0          # sixteenths of a step; 0 before a cartridge is known
-        caps = {"jog": True, "slow_jog": False, "slip_check": True}
+        # read_against_direction: on 2026-12-27 every pass that ran against track 1's recording direction decoded
+        # 0 blocks, so re-reads go in the track's own direction only
+        caps = {"jog": True, "slow_jog": False, "slip_check": True, "read_against_direction": False}
         if self._unit:
             caps.update(head_offset_steps=OFFSET_LIMIT, head_offset_step=2, head_offset_unit="unit",
                         head_offset_unit_steps=self._unit / 16)
@@ -367,6 +369,20 @@ class RealDrive(DriveBackend):
             self._changed_at = now         # change tracking on real reads only (not the 50 ms cache)
         self._last = (now, raw)
         return raw
+
+    def shift_cal(self, track, counts):
+        """Move this track's counter reference by `counts` (positions on it then read `counts` lower)."""
+        self.cal[track] = self._cal(track) + counts
+
+    def track_cal(self):
+        """Per-track references relative to this session's BOT reference, to carry into later sessions."""
+        b = self.cal.get("bot", 0.0)
+        return {t: v - b for t, v in self.cal.items() if t != "bot"}
+
+    def set_track_cal(self, rel):
+        b = self.cal.get("bot", 0.0)
+        for t, v in rel.items():
+            self.cal[int(t)] = b + v
 
     def _cal(self, track=None):
         t = self.cur_track if track is None else track
