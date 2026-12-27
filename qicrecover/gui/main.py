@@ -644,12 +644,13 @@ class MainWindow(QMainWindow):
         regions = data["regions"]
         if regions:
             worst = sorted(regions, key=lambda r: -r["unrecovered"])[:6]
-            rows = "".join(f"<tr><td>{r['id']}</td><td>{r['track']}</td><td>{r['first_addr']:,}–"
-                           f"{r['last_addr']:,}</td><td>{r['unrecovered']}/{r['blocks']}</td></tr>" for r in worst)
+            rows = "".join(f"<tr><td>{r['id']}</td><td>{r['track']}</td><td>{r['first_addr']:,}"
+                           + (f"–{r['last_addr']:,}" if r['last_addr'] != r['first_addr'] else "") + "</td>"
+                           f"<td>{r['unrecovered']}/{r['blocks']}</td></tr>" for r in worst)
             th = f"<th align=left style='color:{T.MUTED};font-weight:500'>"
             self.map_text.setText(f"<b>{len(regions)}</b> damaged regions, "
                                   f"<b>{self.summary.get('unrecovered', 0):,}</b> blocks still bad. Worst first:"
-                                  f"<table cellspacing=6>{th}Region</th>{th}Track</th>{th}Blocks</th>{th}Bad</th>"
+                                  f"<table cellspacing=6><tr>{th}Region</th>{th}Track</th>{th}Blocks</th>{th}Bad</th></tr>"
                                   + rows + "</table>")
         elif self.summary.get("survey_complete"):
             self.map_text.setText(f"<span style='color:{T.OK_FG}'>✓</span> No damaged blocks: nothing to re-read.")
