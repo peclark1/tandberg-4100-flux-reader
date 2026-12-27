@@ -23,15 +23,25 @@ def serial_ports():
     out, seen = [], set()
     for link in sorted(glob.glob("/dev/serial/by-id/*")):
         dev = os.path.realpath(link)
-        name = os.path.basename(link)
-        m = re.match(r"usb-(.+?)_(.+?)_(.+?)-if\d+", name)
-        desc = f"{m.group(1)} {m.group(2).replace('_', ' ')}, serial {m.group(3)}" if m else name
+        desc = by_id_label(os.path.basename(link))
         out.append((f"{dev}   {desc}", dev))
         seen.add(dev)
     for dev in sorted(glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*")):
         if dev not in seen:
             out.append((dev, dev))
     return out
+
+
+def by_id_label(name):
+    """usb-FTDI_FT232R_USB_UART_ABBL9PZO-if00-port0 -> 'FTDI FT232R USB UART, serial ABBL9PZO' (the serial is the
+    last _-separated part; the product name can itself contain underscores)."""
+    m = re.match(r"usb-(.+)-if\d+", name)
+    if not m:
+        return name
+    parts = m.group(1).split("_")
+    if len(parts) < 3:
+        return " ".join(parts)
+    return f"{parts[0]} {' '.join(parts[1:-1])}, serial {parts[-1]}"
 
 
 def tape_devices():
@@ -153,6 +163,9 @@ class StartDialog(QDialog):
         for w in (self.real, self.sim, self.new, self.open):
             w.toggled.connect(self._update)
         self.name.textChanged.connect(self._update)
+        # using a field selects its option: typing a name means "new", picking from the list means "open"
+        self.name.textEdited.connect(lambda _t: self.new.setChecked(True))
+        self.existing.activated.connect(lambda _i: self.open.setChecked(True))
         self.existing.currentIndexChanged.connect(self._update)
         self.serial.editTextChanged.connect(self._update)
         self.tape.editTextChanged.connect(self._update)
