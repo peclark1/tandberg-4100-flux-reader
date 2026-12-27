@@ -124,8 +124,13 @@ class RealDrive(DriveBackend):
                     ["mt", "-f", self.tape, "rewind"]):
             r = self._sudo(*cmd)
             if r.returncode and cmd[0] == "mt":
-                hint = "" if os.access(self.tape, os.R_OK | os.W_OK) else \
-                    f" (no access to {self.tape}: join the tape group - scripts/install_qicrecover.sh - and log in again)"
+                if not os.path.exists(self.tape):
+                    hint = (f" ({self.tape} does not exist: the drive was probably switched on after the PC started. "
+                            "Rescan the SCSI bus: echo \"- - -\" | sudo tee /sys/class/scsi_host/host*/scan)")
+                elif not os.access(self.tape, os.R_OK | os.W_OK):
+                    hint = f" (no access to {self.tape}: join the tape group - scripts/install_qicrecover.sh - and log in again)"
+                else:
+                    hint = ""
                 raise DriveError(f"{' '.join(cmd)} failed: {r.stderr.strip()}{hint}")
         fmt, cur = self.p.peek(SPEED_FMT), self.p.peek(SPEED_NOW)
         if fmt != cur:

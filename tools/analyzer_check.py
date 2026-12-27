@@ -50,9 +50,15 @@ def main():
         bad += not good
         print(f"  {ch} {wire:<6} pin {pin:<2}  high {high * 100:5.1f} %  {edges / 1e3:8.1f} k edges/s   "
               f"{'OK  ' if good else 'CHECK'}  expected: {what}")
-    print("\nall channels match the recorded idle pattern" if not bad else
-          f"\n{bad} channel(s) do not match: check that wire's pin, and the ground on pin 12. (Drive powered, "
-          "cartridge in, tape stopped?)")
+    rclk = int(np.count_nonzero(np.diff((data >> 2) & 1))) / secs / 2
+    if bad and 3.0e6 < rclk < 6.0e6:
+        print(f"\nRCLK (pin 7) runs at {rclk / 1e6:.1f} MHz: the drive is still starting up or loading, or its read "
+              "channel is not yet set for this cartridge (seen 2026-12-27 right after power-up; normal again two "
+              "minutes later). Wait a minute and run this again, or prime the drive. The wiring is probably fine.")
+    else:
+        print("\nall channels match the recorded idle pattern" if not bad else
+              f"\n{bad} channel(s) do not match: check that wire's pin, and the ground on pin 12. (Drive powered, "
+              "cartridge in, tape stopped?)")
     sys.exit(1 if bad else 0)
 
 

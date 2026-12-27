@@ -66,7 +66,8 @@ confirmed from the DTECH listing). Other cables: check the colours against the l
 
 If you do want a USB-TTL adapter, it must be a **genuine** FTDI part (e.g. FTDI TTL-232R-5V, SparkFun
 DEV-09718, Adafruit FTDI Friend at 5 V). **Confirmed working (2026-12-27): a DTECH FT232RL USB-TTL cable**
-(serial `ABBL9PZO`) kept TXD and RXD inverted after an unplug and replug. Pin 1 still needs the 4.7 kΩ pull-up to +5 V, and a 1 kΩ resistor
+(serial `ABBL9PZO`) kept TXD and RXD inverted after an unplug and replug, and unlocked the drive (`00`) wired
+as in the diagram below. Pin 1 still needs the 4.7 kΩ pull-up to +5 V, and a 1 kΩ resistor
 in series with TX is cheap protection.
 
 ### How to tell whether an FT232R adapter can be programmed
@@ -171,6 +172,11 @@ After connecting it (drive powered, cartridge in, tape stopped):
 ```bash
 python3 tools/analyzer_check.py      # 1 s capture; every channel should say OK
 ```
+
+Right after the drive is switched on, RCLK can run at about 4.4 MHz and pin 5 carry noise while the drive is
+still starting up (2026-12-27; normal two minutes later). Wait a minute and check again.
+If the drive was switched on after the PC, Linux has no `/dev/nst0` until the SCSI bus is rescanned:
+`echo "- - -" | sudo tee /sys/class/scsi_host/host*/scan`.
 
 Then the real proof, a captured 8 s pass and its decode:
 
