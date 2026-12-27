@@ -151,10 +151,10 @@ def dtech():
 
 
 def rs232():
-    s = Svg('Service port with a plain USB-RS232 (DB9) adapter',
+    s = Svg('Service port with a USB-RS232 (DB9) adapter (Gearmo GM-FTDI-LED)',
             'RS-232 is already inverted relative to TTL. Pull-up on the drive\'s output, clamp on its input. 19,200 baud, 8N1.')
     ax, ay = 40, 100
-    s.box(ax, ay, 260, 300, 'USB-RS232 adapter', 'DB9 male, not inverted')
+    s.box(ax, ay, 260, 300, 'Gearmo GM-FTDI-LED', 'USB-RS232, DB9 male, FT232R inside')
     px = ax + 260
     yr, yt, yg = ay + 90, ay + 170, ay + 250
     s.pin(px, yr, 'DB9 pin 2  RXD', 'data in')
@@ -185,7 +185,8 @@ def rs232():
         '+5 V: the drive\'s power connector (red wire) or any 5 V supply, with its ground tied to pin 12.',
         'The clamp holds pin 3 between about −0.6 V and +5.6 V while the adapter\'s TXD swings ±6…12 V.',
         'RS-232 receivers switch at about +1 V, so the drive\'s 0…5 V output on pin 1 reads correctly.',
-        'This is the connection that first worked (2026-12-11). Any USB-RS232 adapter works; it is never inverted.',
+        'This is the connection that first worked (2026-12-11). Any USB-RS232 adapter works. Its FTDI chip must NOT be',
+        '  inverted: it drives RS-232 line drivers. Its TXD/RXD LEDs show the traffic both ways.',
         'Check: python3 tools/svcport.py /dev/ttyUSB0 unlock -v   →  00',
     ])
     s.save('service-port-usb-rs232.svg')

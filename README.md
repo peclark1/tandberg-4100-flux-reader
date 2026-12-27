@@ -18,7 +18,8 @@ read during motion, and the guided recovery app running a real survey.
 
 **Building your own interface? Start with [docs/BUILDING_AN_INTERFACE.md](docs/BUILDING_AN_INTERFACE.md)**:
 hardware hookup, the read recipe, the service-port protocol, key numbers and pitfalls in one place.
-**Service-port adapter:** use a plain USB-RS232 (DB9) adapter with a pull-up and a diode clamp; cheap FT232R
+**Service-port adapter:** use a plain USB-RS232 (DB9) adapter (here a Gearmo GM-FTDI-LED) with a pull-up and a
+diode clamp, or a genuine FTDI USB-TTL cable set to inverted (here a DTECH FT232RL); cheap FT232R
 "FTDI" clones (serial `A50285BI`) silently ignore the EEPROM setting that inverts the lines, and CH340/CP2102/
 PL2303 adapters cannot invert at all ([wiring](docs/BUILDING_AN_INTERFACE.md#the-service-port-adapter);
 [how to tell whether an FT232R adapter is programmable](docs/BUILDING_AN_INTERFACE.md#how-to-tell-whether-an-ft232r-adapter-can-be-programmed)).

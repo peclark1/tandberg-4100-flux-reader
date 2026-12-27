@@ -29,7 +29,7 @@ QIC-150 decoded from SCSI-driven reads; QIC-525 on synthetic flux only.
 | --- | --- | --- |
 | FX2LP logic analyzer ("Saleae Logic" clone, USB 0925:3881, sigrok `fx2lafw`) | D0 → rear-header **pin 5** (RPLSTST, raw read pulses), GND → **pin 12** | Optional D1–D4 → pins 6/7/8/10 for debugging. Pin 7 = RCLK. Check the hookup: `tools/analyzer_check.py` |
 | Service port | header **pin 1** = drive OUT, **pin 3** = drive IN, **pin 12** = GND | 68HC11 SCI, **19,200 baud 8N1, both lines inverted**; pin 1 is **open-collector**: 4.7 kΩ pull-up to +5 V |
-| Service-port adapter | a plain **USB-RS232 adapter** plus three resistors/diodes - **not** a cheap USB-TTL adapter | see [the next section](#the-service-port-adapter) |
+| Service-port adapter | a USB-RS232 adapter (used here: Gearmo GM-FTDI-LED) with a pull-up and a diode clamp, **or** a genuine FTDI USB-TTL cable set to inverted (DTECH FT232RL) - **not** a cheap FT232R clone | see [the next section](#the-service-port-adapter) |
 | SCSI host adapter | to the drive's SCSI port | used only for the one-block "prime" read and rewinds (`mt`, `dd`, or sg3-utils) |
 
 Pinout diagram: [header-pinout.svg](header-pinout.svg); photos in [photos/](photos/).
@@ -119,6 +119,12 @@ To put an adapter back to normal: `sudo ~/venvs/qicrecover/bin/python tools/ft23
 then unplug and replug.
 
 ### What works: a plain USB-RS232 adapter
+
+The adapter used here is a **Gearmo GM-FTDI-LED**: USB to RS-232, DB9 male, FTDI FT232R chip (it shows up as
+`usb-FTDI_FT232R_USB_UART_B001S94W`), with an LED per signal, which makes the TXD/RXD traffic visible while
+debugging. Any USB-RS232 adapter should work the same way. **Never run `tools/ft232r_invert.py` on an
+FTDI-based RS-232 adapter like this one**: its FT232R drives RS-232 line drivers and must keep normal
+polarity. (The tool refuses when more than one FT232R is plugged in; name the TTL cable with `--serial`.)
 
 RS-232 signals are already inverted relative to TTL, and RS-232 receivers switch at about +1 V, so any
 ordinary USB-to-RS232 (DB9) adapter talks to the drive directly. It needs a pull-up on the drive's output
