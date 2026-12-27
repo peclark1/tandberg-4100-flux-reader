@@ -214,3 +214,50 @@ def test_torn_counter_read_is_rejected():
     seq2 = iter([2800, 2810])
     d._peek32_once = lambda a: next(seq2)
     assert d._peek32(POS_ADDR) == 2810
+
+
+def test_serial_port_is_closed_while_the_analyzer_starts(tmp_path):
+    """2026-12-27: with the DTECH port open, a capture started at that moment died within ~1.5 s."""
+    import pytest
+    from qicrecover import real as R
+    from qicrecover.drive import DriveError
+    events = []
+
+    class P(FakePort):
+        def release(self):
+            events.append("release")
+
+        def reclaim(self):
+            events.append("reclaim")
+            return b"\x00"
+
+    class Proc:
+        def __init__(self, rc=None):
+            self.rc = rc
+
+        def poll(self):
+            return self.rc
+
+    d = real(P())
+    d.rate = "1m"
+    cap = str(tmp_path / "c.bin")
+
+    def launch(path, log):
+        events.append("launch")
+        with open(path, "wb") as f:
+            f.write(b"\0" * int(R.SETTLE_S * 1e6))
+        d.sig = Proc()
+    d._launch_sigrok = launch
+    d.stop_capture = lambda: events.append("stop")
+    d.start_capture(cap)
+    assert events == ["release", "launch", "reclaim"]
+
+    events.clear()                                   # the analyzer dies during the settle time
+    def launch_dies(path, log):
+        events.append("launch")
+        open(path, "wb").close()
+        d.sig = Proc(rc=0)
+    d._launch_sigrok = launch_dies
+    with pytest.raises(DriveError, match="did not start streaming"):
+        d.start_capture(cap)
+    assert events[0] == "release" and events[-1] == "reclaim"   # port back in any case (to stop the tape)

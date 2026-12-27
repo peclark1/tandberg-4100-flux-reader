@@ -65,6 +65,20 @@ class Port:
         time.sleep(0.1)
         self.s.reset_input_buffer()
 
+    def release(self):
+        """Close the serial port for a moment. 2026-12-27: with the DTECH FT232RL cable open, an FX2 analyzer
+        capture started at that moment stopped by itself within ~1.5 s, every time; started with the port
+        closed it ran fine, and reopening the port once the capture streams is harmless. So: release() before
+        starting sigrok-cli, reclaim() once data flows."""
+        self.s.close()
+
+    def reclaim(self):
+        """Reopen after release(). The drive keeps the port unlocked until reset; unlock again anyway."""
+        self.s.open()
+        time.sleep(0.1)
+        self.s.reset_input_buffer()
+        return self.unlock()
+
     def xfer(self, out: bytes, nreply: int) -> bytes:
         self.s.write(out)
         self.s.flush()
@@ -277,9 +291,9 @@ def main():
             print(f"poke reply {r.hex() or '(nothing)'}; $2880 now {now}")
         return
     if a.cmd == "motion" and a.args and a.args[0] == "run":
-        # motion run DIRECTION SECONDS GOFILE: open the port now, wait for GOFILE to appear, then move the
-        # tape for SECONDS and stop. Started before a capture so no process starts while the analyzer
-        # streams. Always stops on exit, SIGTERM or Ctrl-C.
+        # motion run DIRECTION SECONDS GOFILE: open the port now, release it while waiting for GOFILE
+        # (the analyzer starts meanwhile), reopen, then move the tape for SECONDS and stop. Started before a
+        # capture so no process starts while the analyzer streams. Always stops on exit, SIGTERM or Ctrl-C.
         import signal
         direction, secs, gofile = a.args[1], float(a.args[2]), a.args[3]
         if not a.yes:
@@ -297,9 +311,14 @@ def main():
             sys.exit(0)
         signal.signal(signal.SIGTERM, stop)
         signal.signal(signal.SIGINT, stop)
+        p.release()                       # port closed while the analyzer starts (see Port.release)
         print(f"ready, waiting for {gofile}", flush=True)
         while not os.path.exists(gofile):
             time.sleep(0.05)
+        r = p.reclaim()
+        if r[:1] != b"\x00":
+            print(f"service port did not answer after reopening (reply {r.hex() or 'none'}) - not moving", flush=True)
+            sys.exit(1)
         p.s.timeout = 15
         moving[0] = True
         r = p.xfer(bytes([code]), 1)

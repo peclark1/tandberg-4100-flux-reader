@@ -73,13 +73,15 @@ for attempt in 1 2 3; do
     RUNNER=$!
     for i in $(seq 1 40); do grep -q ready "$RLOG" 2>/dev/null && break; sleep 0.1; done
     (
-        sz=0
+        # wait for 3 s of samples before the runner reopens the serial port (svcport.Port.release:
+        # an open DTECH port while the analyzer starts made the capture stop, 2026-12-27)
+        sz=0; want=$(( ${RATE%m} * 3000000 ))
         for i in $(seq 1 50); do
             sz=$(stat -c %s "$OUT" 2>/dev/null || echo 0)
-            [ "$sz" -gt 8000000 ] && break
+            [ "$sz" -gt "$want" ] && break
             sleep 0.2
         done
-        [ "$sz" -gt 8000000 ] || { stop_sigrok; exit 1; }
+        [ "$sz" -gt "$want" ] || { stop_sigrok; exit 1; }
         touch "$GO"
         while kill -0 "$RUNNER" 2>/dev/null; do sleep 0.2; done     # runner exits after its stop
         sleep 1

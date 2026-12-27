@@ -40,6 +40,7 @@ BOT_POS = -120.0           # engine coordinate of BOT
 STALL_S = 1.0              # counter unchanged this long while moving -> the drive stopped (BOT/EOT)
 TEAR_LIMIT = 60            # counts two back-to-back counter reads may differ (~590 counts/s at read speed)
 MAX_MOTION_S = 150.0       # no single motion runs longer (a whole track is ~70 s at read speed)
+SETTLE_S = 3.0             # seconds of capture before the serial port is reopened (see svcport.Port.release)
 MIN_FREE = 3e9             # bytes free needed to start a capture (~16 MB/s at 16 MHz)
 
 
@@ -245,6 +246,26 @@ class RealDrive(DriveBackend):
         self.cap_path = path
         self.capture_path = path
         log = path + ".log"                   # sigrok-cli's messages (a pipe nobody reads could stall it)
+        if self.p:
+            self.p.release()                 # serial port closed while the analyzer starts (svcport.Port.release)
+        try:
+            self._launch_sigrok(path, log)
+            # keep the port closed until the capture has run a while: the dropouts came ~1.5 s after the start,
+            # and opening the port 3 s into a capture was harmless (2026-12-27)
+            sr = float(self.rate.rstrip("m")) * 1e6
+            t0 = time.time()
+            while os.path.getsize(path) < SETTLE_S * sr and time.time() - t0 < SETTLE_S + 5:
+                if self.sig.poll() is not None:
+                    self._capture_failed(path, log, self.sig.poll())
+                time.sleep(0.1)
+        finally:
+            if self.p:
+                r = self.p.reclaim()
+                if r[:1] != b"\x00":
+                    self.stop_capture()
+                    raise DriveError(f"service port did not answer after reopening it (reply {r.hex() or 'none'})")
+
+    def _launch_sigrok(self, path, log):
         with open(log, "wb") as lf:
             self.sig = subprocess.Popen(
                 ["sigrok-cli", "-l", "3", "-d", "fx2lafw", "--config", f"samplerate={self.rate}", "--channels",
@@ -260,7 +281,9 @@ class RealDrive(DriveBackend):
             if self.sig.poll() is not None:
                 break
             time.sleep(0.1)
-        rc = self.sig.poll()
+        self._capture_failed(path, log, self.sig.poll())
+
+    def _capture_failed(self, path, log, rc):
         self.stop_capture()
         try:
             msg = open(log, errors="replace").read().strip().splitlines()[-4:]
