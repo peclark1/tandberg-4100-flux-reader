@@ -206,7 +206,8 @@ class RealDrive(DriveBackend):
         raw = self._peek32(POS_ADDR)
         now = time.time()                  # a read can take long: the drive ignores the port ~30 s at BOT
         if self.sig is not None and self.capture_path and os.path.exists(self.capture_path):
-            self.samples.append((os.path.getsize(self.capture_path), raw))
+            # third field: taken while the tape runs at speed (only those are used to time blocks)
+            self.samples.append((os.path.getsize(self.capture_path), raw, self.direction is not None))
         if raw != self._last[1]:
             self._changed_at = now         # change tracking on real reads only (not the 50 ms cache)
         self._last = (now, raw)
@@ -356,6 +357,9 @@ class RealDrive(DriveBackend):
 
     def stop(self):
         if self.p:
+            if self.direction is not None and self.sig is not None:
+                self._last = (0.0, None)
+                self._raw()               # last at-speed sample: the stop below gives no readings until halted
             self.p.s.timeout = 15
             self.p.xfer(b"\x42", 1)
         self.direction = None
@@ -384,7 +388,7 @@ class RealDrive(DriveBackend):
         if counter is not None and self.capture_ref.get(capture) and not rev:
             # first pass from an end of the tape: reference the counter to the blocks themselves
             import numpy as np
-            good = [i for i, b in enumerate(blocks) if b.crc_ok]
+            good = [i for i, b in enumerate(blocks) if b.crc_ok and not np.isnan(counter[i])]
             if len(good) >= 100:
                 res = [counter[i] - cart.block_position(track, blocks[i].addr) for i in good]
                 self.cal[track] = float(np.median(res))
@@ -402,15 +406,20 @@ class RealDrive(DriveBackend):
         decode the ticks are mirrored at the last transition; the file size stands in for it (a constant
         offset at most, which the slip check does not see)."""
         import numpy as np
-        smp = self.capture_samples.get(capture) or []
+        smp = [x for x in (self.capture_samples.get(capture) or []) if len(x) < 3 or x[2]]
         if len(smp) < 4 or not blocks:
             return None
-        n = np.array([a for a, _ in smp], dtype=float)
-        c = np.array([b for _, b in smp], dtype=float)
+        n = np.array([x[0] for x in smp], dtype=float)
+        c = np.array([x[1] for x in smp], dtype=float)
         keep = np.concatenate([[True], np.diff(n) > 0])       # size must increase for interp
         n, c = n[keep], c[keep]
         total = os.path.getsize(capture) if os.path.exists(capture) else n[-1]
         ticks = np.array([b.start_tick for b in blocks], dtype=float)
         if rev:
             ticks = total - ticks
-        return np.interp(ticks, n, c)
+        out = np.interp(ticks, n, c)
+        # blocks read before the first or after the last at-speed reading (while the tape started or stopped)
+        # get no counter value: interpolating across the stop put the last ~25 blocks of every re-read pass
+        # up to 50 counts off, which looked like tape slip (2026-12-27, tools/slip_report.py)
+        out[(ticks < n[0]) | (ticks > n[-1])] = np.nan
+        return out

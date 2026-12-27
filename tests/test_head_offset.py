@@ -261,3 +261,39 @@ def test_serial_port_is_closed_while_the_analyzer_starts(tmp_path):
     with pytest.raises(DriveError, match="did not start streaming"):
         d.start_capture(cap)
     assert events[0] == "release" and events[-1] == "reclaim"   # port back in any case (to stop the tape)
+
+
+def test_blocks_outside_the_at_speed_readings_get_no_counter(tmp_path):
+    """2026-12-27: interpolating across the stop (no readings while the drive halts) put the last ~25 blocks of
+    every re-read pass up to 50 counts off - a false tape-slip stop."""
+    import math
+    from types import SimpleNamespace as NS
+    d = real(FakePort())
+    cap = str(tmp_path / "c.bin")
+    with open(cap, "wb") as f:
+        f.write(b"\0" * 2000)
+    # at speed from sample 100 to 1000 (counter 0 -> 900), then stopped; one reading after the halt
+    d.capture_samples[cap] = [(100, 0, True), (400, 300, True), (700, 600, True), (1000, 900, True),
+                              (1900, 960, False)]
+    blocks = [NS(start_tick=t, addr=i) for i, t in enumerate((50, 500, 1000, 1400))]
+    out = d._block_counters(cap, blocks, rev=False)
+    assert math.isnan(out[0])                    # before the first at-speed reading
+    assert out[1] == 400 and out[2] == 900       # inside: interpolated
+    assert math.isnan(out[3])                    # read while the tape was stopping: not 940-ish
+
+
+def test_stop_takes_a_last_at_speed_sample(tmp_path):
+    p = MotionPort(run_s=10)
+    d = real(p)
+    cap = str(tmp_path / "c.bin")
+    open(cap, "wb").close()
+    d.sig = object()
+    d.capture_path = d.cap_path = cap
+    d.move("forward")
+    import time
+    time.sleep(0.2)
+    with open(cap, "ab") as f:
+        f.write(b"\0" * 5000)
+    d.stop()
+    smp = d.capture_samples[cap]
+    assert smp[-1][2] is True and smp[-1][0] == 5000      # taken just before the stop command, while moving
