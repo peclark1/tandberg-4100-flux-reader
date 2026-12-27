@@ -17,9 +17,10 @@ from .real import MAX_ADDR
 RATE = 16e6
 
 
-def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=print):
+def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=print, also=()):
     """Decode the project's captures, merge, and write export/tape.tap, export/fileNNN.bin and
-    export/report.txt. Returns a dict with the paths and counts."""
+    export/report.txt. Returns a dict with the paths and counts. `also`: other project folders made from the
+    SAME cartridge - their captures are added as more reads of each block (more copies for multi-pass repair)."""
     meta = json.load(open(os.path.join(P, "project.json")))
     cart = Cartridge(**meta["cartridge"])
     fmt = {"QIC-120": F.QIC120, "QIC-150": F.QIC150}[cart.format]
@@ -27,7 +28,16 @@ def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=p
     cache = os.path.join(out, "cache")
     os.makedirs(cache, exist_ok=True)
     db = sqlite3.connect(os.path.join(P, "blocks.sqlite"))
-    rows = db.execute("select id, kind, track, direction, capture from passes order by id").fetchall()
+    rows = [(pid, kind, track, direction, cap, cache, "")
+            for pid, kind, track, direction, cap in
+            db.execute("select id, kind, track, direction, capture from passes order by id")]
+    for Q in also:
+        qc = os.path.join(Q, "export", "cache")
+        os.makedirs(qc, exist_ok=True)
+        qdb = sqlite3.connect(os.path.join(Q, "blocks.sqlite"))
+        tag = os.path.basename(os.path.normpath(Q))
+        rows += [(pid, kind, track, direction, cap, qc, tag) for pid, kind, track, direction, cap in
+                 qdb.execute("select id, kind, track, direction, capture from passes order by id")]
     want = set(passes) if passes else None
     log_lines = []
 
@@ -37,9 +47,11 @@ def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=p
         log_lines.append(s)
 
     blocks, used = [], []
-    for pid, kind, track, direction, cap in rows:
-        if want is not None and pid not in want:
+    for pid, kind, track, direction, cap, cdir, tag in rows:
+        if want is not None and (tag or pid not in want):
             continue
+        if tag:
+            pid = f"{tag}:{pid}"
         if not cap or not os.path.exists(cap):
             log(f"pass {pid}: no capture file - skipped")
             continue
@@ -47,7 +59,7 @@ def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=p
         if rev and not with_reverse:
             log(f"pass {pid} ({kind}, track {track} {direction}): against the recording direction - skipped")
             continue
-        cf = os.path.join(cache, f"pass{pid:04d}.pkl")
+        cf = os.path.join(cdir, f"pass{int(str(pid).split(':')[-1]):04d}.pkl")
         if os.path.exists(cf) and os.path.getmtime(cf) >= os.path.getmtime(cap):
             with open(cf, "rb") as f:
                 bl = pickle.load(f)

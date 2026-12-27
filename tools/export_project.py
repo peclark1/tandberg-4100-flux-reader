@@ -11,6 +11,7 @@ records and filemarks - is written out:
     PROJECT/export/report.txt       what was used, and every block that is still bad or missing
 
     python3 tools/export_project.py PROJECT [--passes 1,5,6] [--with-reverse] [--record-size 512]
+                                    [--also OTHER_PROJECT_OF_THE_SAME_CARTRIDGE ...]
 
 Decoded captures are cached in PROJECT/export/cache, so running it again is quick. The app must be closed or
 idle; nothing here touches the drive.
@@ -30,10 +31,12 @@ def main():
     ap.add_argument("--with-reverse", action="store_true",
                     help="also use passes that ran against the track's recording direction")
     ap.add_argument("--record-size", type=int, default=512)
+    ap.add_argument("--also", action="append", default=[], metavar="PROJECT",
+                    help="another project made from the SAME cartridge: its captures count as more reads")
     a = ap.parse_args()
     try:
         export_project(a.project, [int(x) for x in a.passes.split(",")] if a.passes else None, a.with_reverse,
-                       a.record_size, log_fn=lambda s: print(s, flush=True))
+                       a.record_size, log_fn=lambda s: print(s, flush=True), also=a.also)
     except RuntimeError as e:
         sys.exit(str(e))
 
