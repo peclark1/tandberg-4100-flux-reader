@@ -17,6 +17,7 @@ input of the engine's slip check.
 """
 from __future__ import annotations
 
+import glob
 import os
 import shutil
 import signal
@@ -120,18 +121,31 @@ class RealDrive(DriveBackend):
                          track_length=int(2 * 860 + 16000 * 2.68), lead_in=860, counts_per_block=2.68)
 
     # --- the drive's own read retries (SCSI Error Recovery mode page 01h; not saved: back to 24 at power-up) ---
+    def _sg_devices(self):
+        """The tape device, then the drive's SCSI generic device (/dev/sgN). SG_IO through the st device needs
+        root on Linux (2026-12-27: "do_scsi_pt: Operation not permitted"); the sg device may not."""
+        devs = [self.tape]
+        name = os.path.basename(self.tape).lstrip("n")            # nst0 -> st0
+        for d in glob.glob(f"/sys/class/scsi_tape/{name}/device/scsi_generic/sg*"):
+            devs.append("/dev/" + os.path.basename(d))
+        return devs
+
     def _sg(self, *args):
-        """sg_raw on the tape device: directly when this user may (tape group), else via sudo -n."""
+        """sg_raw ARGS... DEVICE CDB...: args holds '{dev}' where the device goes. Tries each device directly,
+        then with sudo -n. Returns the first success, or the last failure."""
+        r = None
         try:
-            r = subprocess.run(["sg_raw", *args], capture_output=True, text=True)
-            if r.returncode:
-                r2 = subprocess.run(["sudo", "-n", "sg_raw", *args], capture_output=True, text=True)
-                if not r2.returncode:
-                    return r2
-            return r
+            for sudo in ([], ["sudo", "-n"]):
+                for dev in self._sg_devices():
+                    cmd = sudo + ["sg_raw"] + [dev if a == "{dev}" else a for a in args]
+                    r = subprocess.run(cmd, capture_output=True, text=True)
+                    if r.returncode == 0:
+                        self.sg_route = " ".join(sudo + [dev])
+                        return r
         except FileNotFoundError:
             raise DriveError("sg_raw not found: install sg3-utils (sudo apt install sg3-utils, or rerun "
                              "scripts/install_qicrecover.sh)")
+        return r
 
     def read_retries(self):
         """The drive's current read retry count, or None if it cannot be read."""
@@ -139,7 +153,7 @@ class RealDrive(DriveBackend):
         fd, out = tempfile.mkstemp()
         os.close(fd)
         try:                              # MODE SENSE(6), page 01h, up to 32 bytes
-            r = self._sg("-r", "32", "-o", out, self.tape, "1a", "00", "01", "00", "20", "00")
+            r = self._sg("-r", "32", "-o", out, "{dev}", "1a", "00", "01", "00", "20", "00")
             data = open(out, "rb").read()
         finally:
             os.remove(out)
@@ -157,7 +171,7 @@ class RealDrive(DriveBackend):
         os.write(fd, bytes([0, 0, 0x10, 0, 0x01, 0x0A, 0x28, n, 0, 0, 0, 0, 0x10, 0, 0, 0]))
         os.close(fd)
         try:
-            return self._sg("-s", "16", "-i", f, self.tape, "15", "10", "00", "00", "10", "00")
+            return self._sg("-s", "16", "-i", f, "{dev}", "15", "10", "00", "00", "10", "00")
         finally:
             os.remove(f)
 
@@ -174,7 +188,8 @@ class RealDrive(DriveBackend):
                                  + ("unknown" if cur is None else str(cur)) + (f": {err[0]}" if err else "")
                                  + "). Run scripts/set_read_retries.sh 1 in a terminal, then Setup again. "
                                  "The tape was not moved.")
-        return "drive read retries: 1 (until the drive is switched off)"
+        return ("drive read retries: 1 (until the drive is switched off)"
+                + (f" - via {self.sg_route}" if getattr(self, "sg_route", None) else ""))
 
     def prime(self):
         note = self.ensure_one_retry()

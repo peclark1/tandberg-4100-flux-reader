@@ -307,6 +307,7 @@ class RetryDrive:
 
     def sg(self, *args):
         from types import SimpleNamespace as NS
+        assert "{dev}" in args
         self.calls.append(args[-6])
         if args[-6] == "1a":                                    # MODE SENSE(6)
             out = args[args.index("-o") + 1]
@@ -343,3 +344,21 @@ def test_prime_sets_read_retries_to_one_first():
     d3._sg = fake3.sg
     d3.ensure_one_retry()
     assert fake3.calls == ["1a"]                                # already 1: nothing written
+
+
+def test_sg_falls_back_to_the_generic_device(monkeypatch):
+    """2026-12-27: SG_IO through /dev/nst0 is refused for non-root; the drive's /dev/sgN may work."""
+    import subprocess
+    from types import SimpleNamespace as NS
+    d = real(FakePort())
+    d._sg_devices = lambda: ["/dev/nst0", "/dev/sg1"]
+    tried = []
+
+    def run(cmd, **kw):
+        tried.append(cmd)
+        ok = cmd[0] == "sg_raw" and "/dev/sg1" in cmd
+        return NS(returncode=0 if ok else 99, stderr="" if ok else "do_scsi_pt: Operation not permitted")
+    monkeypatch.setattr(subprocess, "run", run)
+    r = d._sg("-r", "32", "{dev}", "1a", "00", "01", "00", "20", "00")
+    assert r.returncode == 0 and d.sg_route == "/dev/sg1"
+    assert [c[0] for c in tried] == ["sg_raw", "sg_raw"]             # no sudo needed
