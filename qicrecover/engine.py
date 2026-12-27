@@ -47,11 +47,15 @@ class Settings:
     min_rest_s: float = 20.0          # rest between motions
     reverse_rest_s: float = 30.0      # rest before reversing direction
     wear_budget: int = 3              # extra passes allowed per region
-    runup_counts: float = 250.0       # approach distance before a region
+    runup_counts: float = 250.0       # approach distance before a region (alignment sweeps)
+    reread_runup_counts: float = 1500.0  # re-reads: pass-to-pass tape speed varies a few % on a worn cartridge
     margin_counts: float = 120.0      # distance carried past a region
+    reread_margin_counts: float = 600.0
     end_zone_counts: float = 600.0    # no turnarounds this close to BOT/EOT
-    slip_limit_counts: float = 20.0   # drift of counter vs tape always tolerated
-    slip_limit_frac: float = 0.02     # ...plus this fraction of the distance travelled in the pass
+    slip_limit_counts: float = 150.0  # drift of counter vs tape always tolerated
+    slip_limit_frac: float = 0.06     # ...plus this fraction of the distance travelled in the pass. 2026-12-27:
+                                      # a belt-driven cartridge read at 2.75%, 3.3% and ~4.8% off its first
+                                      # pass on passes that were fine; 2% stopped every one of them
     spacing_tolerance: float = 0.08   # block spacing may differ this much from nominal (tape from another drive)
     vary_head_offset: bool = True     # try small head offsets on later re-read attempts (if the drive can)
     jog_max_s: float = 2.0            # longest single manual jog
@@ -186,6 +190,12 @@ class Engine:
                     self.plan = []
                     self.log("the damage map changed (doubtful readings no longer count): make the re-read plan "
                              "again", "warn")
+        # projects from before the counter column: on the real drive a reading's pos is its counter value
+        for (track, addr, ctr) in self.db.execute(
+                "select r.track, r.addr, coalesce(r.counter, r.pos) from readings r join passes p "
+                "on r.pass_id = p.id where p.kind = 'survey' and r.ok = 1 "
+                "and coalesce(r.counter, r.pos) is not null order by r.rowid"):
+            self.seen_at.setdefault((track, addr), ctr)
         if self.cart and all(t in self.track_done or t in self.track_blank for t in range(self.cart.tracks)):
             # the survey can be finished outside the app (tools/redecode_pass.py --end-of-data): the map is
             # then built here. Also covers bad blocks that no region holds yet (2026-12-27: "no damaged blocks"
@@ -194,12 +204,6 @@ class Engine:
             if any(b["state"] == BAD and k not in covered for k, b in self.blocks.items()):
                 self.build_map()
                 self.plan = []
-        # projects from before the counter column: on the real drive a reading's pos is its counter value
-        for (track, addr, ctr) in self.db.execute(
-                "select r.track, r.addr, coalesce(r.counter, r.pos) from readings r join passes p "
-                "on r.pass_id = p.id where p.kind = 'survey' and r.ok = 1 "
-                "and coalesce(r.counter, r.pos) is not null order by r.rowid"):
-            self.seen_at.setdefault((track, addr), ctr)
 
     # ------------------------------------------------------------------ events / logging
     def log(self, msg, level="info"):
@@ -507,8 +511,29 @@ class Engine:
         self.emit({"event": "map", "summary": self.summary()})
         return [r.to_dict() for r in regions]
 
+    def _seen_position(self, t, a):
+        """Where block a of track t passes the head, by the counter: interpolated from the nearest blocks the
+        survey saw on each side (seen_at), else the nominal layout. On 2026-12-27 the nominal position of a
+        bad block was ~550 counts from where the survey actually saw its neighbours - more than a re-read's
+        run-up, so the re-read could miss the block."""
+        lo = hi = None
+        for d in range(1, 200):
+            if lo is None and (t, a - d) in self.seen_at:
+                lo = (a - d, self.seen_at[(t, a - d)])
+            if hi is None and (t, a + d) in self.seen_at:
+                hi = (a + d, self.seen_at[(t, a + d)])
+            if lo and hi:
+                break
+        if lo and hi:
+            return lo[1] + (hi[1] - lo[1]) * (a - lo[0]) / (hi[0] - lo[0])
+        nom = self.cart.block_position(t, a)
+        if lo or hi:
+            n = lo or hi
+            return n[1] + nom - self.cart.block_position(t, n[0])
+        return nom
+
     def _region(self, t, addrs, idx, old):
-        ps = [self.cart.block_position(t, a) for a in addrs]
+        ps = [self._seen_position(t, a) for a in addrs]
         start, end = min(ps), max(ps) + self.cart.counts_per_block
         prev = [o for o in old if o.track == t and o.end >= start and o.start <= end]
         passes = max([o.passes for o in prev] or [0])
@@ -921,9 +946,10 @@ class Engine:
     def _reread(self, r: Region, direction, attempt=1, offset=0):
         """Approach from a run-up outside the region, pass through, carry on past it."""
         L = self.cart.track_length
-        lo = max(self.s.end_zone_counts, r.start - self.s.runup_counts)
-        hi = min(L - self.s.end_zone_counts, r.end + self.s.runup_counts)
-        stage, finish = (lo, hi + self.s.margin_counts) if direction == FORWARD else (hi, lo - self.s.margin_counts)
+        lo = max(self.s.end_zone_counts, r.start - self.s.reread_runup_counts)
+        hi = min(L - self.s.end_zone_counts, r.end + self.s.reread_runup_counts)
+        stage, finish = ((lo, hi + self.s.reread_margin_counts) if direction == FORWARD
+                         else (hi, lo - self.s.reread_margin_counts))
         here = self.b.position()
         if abs(here - stage) > self.cart.counts_per_block * 4:
             to_dir = FORWARD if stage > here else REVERSE
@@ -1143,7 +1169,8 @@ class Engine:
         span = abs(pts[-1][1] - pts[0][1])
         limit = self.s.slip_limit_counts + self.s.slip_limit_frac * span
         drift = abs(med(res[-k:]) - med(res[:k]))
-        if basis == "the nominal layout" and drift > limit and not self.spacing_learned:
+        learn_at = 20 + 0.01 * span                    # spacing is learned from 1 %, well below the slip limit
+        if basis == "the nominal layout" and drift > learn_at and not self.spacing_learned:
             # The nominal spacing is the scratch tape's. A tape written by another drive can be spaced a few
             # percent differently all along (2026-12-27: +2.7 % over a whole track) - a property of the whole
             # cartridge, the same on every track, where slip comes and goes. So the first track's spacing

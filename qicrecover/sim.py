@@ -129,7 +129,8 @@ class SimDrive(DriveBackend):
                 if self.jogging:                                # slow motion lets the belt take the slack up
                     self.slack = max(0.0, self.slack - 0.8 * abs(self.vel) * moving_dt)
                 else:
-                    self.slip += 0.05 * self.vel * moving_dt    # capstan counts more than the tape moves
+                    self.slip += 0.12 * self.vel * moving_dt    # capstan counts more than the tape moves (well past the
+                                                                # few % a worn belt varies by)
             if self.pos >= self.cart.track_length - 100 and self.vel > 0:      # EOT zone: firmware stops
                 self.pos = self.cart.track_length - 100
                 self._end_segment(); self.vel = 0.0

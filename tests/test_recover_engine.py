@@ -195,6 +195,7 @@ def test_slip_check_uses_where_the_survey_saw_the_blocks():
     from qicrecover.drive import Reading
     d, e = make()
     e.setup(True)
+    e.s.slip_limit_counts, e.s.slip_limit_frac = 20.0, 0.02   # the mechanism, at the old tight limits
     track, step = 0, 2.68
     real = {a: e.cart.block_position(track, a) + (44 if a >= 250 else 0) for a in range(200, 300)}
 
@@ -264,6 +265,7 @@ def test_first_track_spacing_is_learned_then_slip_still_caught():
     from qicrecover.drive import Reading
     d, e = make()
     e.setup(True)
+    e.s.slip_limit_counts, e.s.slip_limit_frac = 20.0, 0.02   # the mechanism, at the old tight limits
     e.seen_at.clear()
     cpb0 = e.cart.counts_per_block
 
