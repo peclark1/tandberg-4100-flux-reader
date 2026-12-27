@@ -61,6 +61,7 @@ def test_slip_lock_jog_retry():
 
 def test_head_offsets_in_plan_and_block_info():
     d, e = make()
+    e.s.vary_head_offset = True                      # off by default since 2026-12-27
     e.setup(True)
     e.survey()
     plan = e.make_plan(budget=3)

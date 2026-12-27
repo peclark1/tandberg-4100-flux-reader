@@ -57,7 +57,9 @@ class Settings:
                                       # a belt-driven cartridge read at 2.75%, 3.3% and ~4.8% off its first
                                       # pass on passes that were fine; 2% stopped every one of them
     spacing_tolerance: float = 0.08   # block spacing may differ this much from nominal (tape from another drive)
-    vary_head_offset: bool = True     # try small head offsets on later re-read attempts (if the drive can)
+    vary_head_offset: bool = False    # try small head offsets on later re-read attempts (if the drive can). Off:
+                                      # 2026-12-27 a -2 offset on track 1 failed its check ("head did not reach
+                                      # step 1640 ... offset 0/16"), and offsets recovered nothing on this tape
     jog_max_s: float = 2.0            # longest single manual jog
     align_blocks: int = 60            # good blocks measured per offset in an alignment sweep
     align_plateau: float = 3.0        # p10 quality within this many points of the best counts as on the plateau
