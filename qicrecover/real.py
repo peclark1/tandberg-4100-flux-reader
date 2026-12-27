@@ -203,6 +203,9 @@ class RealDrive(DriveBackend):
                     ["dd", f"if={self.tape}", "of=/dev/null", "bs=512", "count=1"],
                     ["mt", "-f", self.tape, "rewind"]):
             r = self._sudo(*cmd)
+            if cmd[0] == "dd":
+                read_note = ("prime read OK" if not r.returncode else
+                             "prime read failed: " + (r.stderr.strip().splitlines() or ["(no message)"])[0])
             if r.returncode and cmd[0] == "mt":
                 if not os.path.exists(self.tape):
                     hint = (f" ({self.tape} does not exist: the drive was probably switched on after the PC started. "
@@ -214,7 +217,9 @@ class RealDrive(DriveBackend):
                 raise DriveError(f"{' '.join(cmd)} failed: {r.stderr.strip()}{hint}")
         fmt, cur = self.p.peek(SPEED_FMT), self.p.peek(SPEED_NOW)
         if fmt != cur:
-            raise DriveError(f"speed index {cur} != cartridge read speed {fmt} after prime")
+            raise DriveError(f"after the prime read the drive's start speed is {cur} but this cartridge reads at "
+                             f"{fmt}, so the drive has not set itself up for this cartridge ({read_note}). "
+                             "The tape is at BOT and was not moved otherwise.")
         self.cal = {"bot": self._peek32(POS_ADDR) - BOT_POS}     # at BOT after the rewind
         self.at_end, self.end_side = True, "BOT"
         self.cur_track = self.p.peek(0x0066)
