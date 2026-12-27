@@ -186,6 +186,14 @@ class Engine:
                     self.plan = []
                     self.log("the damage map changed (doubtful readings no longer count): make the re-read plan "
                              "again", "warn")
+        if self.cart and all(t in self.track_done or t in self.track_blank for t in range(self.cart.tracks)):
+            # the survey can be finished outside the app (tools/redecode_pass.py --end-of-data): the map is
+            # then built here. Also covers bad blocks that no region holds yet (2026-12-27: "no damaged blocks"
+            # shown with 10 bad).
+            covered = {(r.track, a) for r in self.regions for a in r.addrs}
+            if any(b["state"] == BAD and k not in covered for k, b in self.blocks.items()):
+                self.build_map()
+                self.plan = []
         # projects from before the counter column: on the real drive a reading's pos is its counter value
         for (track, addr, ctr) in self.db.execute(
                 "select r.track, r.addr, coalesce(r.counter, r.pos) from readings r join passes p "
