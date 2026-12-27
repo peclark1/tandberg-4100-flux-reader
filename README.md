@@ -105,6 +105,7 @@ sg3-utils (drive scripts), sigrok-cli.
 | `tools/counter_watch.py`, `tools/capture_soak.py`, `tools/offset_quality.py` | measurement tools: counter in motion, capture soak test, head-offset sweep scoring |
 | `tools/fwcrc.py`, `tools/hc11dis.py` | firmware CRC verify/re-stamp; bank-aware 68HC11 disassembly |
 | `tools/make_pinout_svg.py` | regenerates `docs/header-pinout.svg` |
+| `tools/make_adapter_svgs.py` | regenerates the service-port wiring diagrams (`docs/service-port-*.svg`) |
 | `firmware/qicflux_t41/` | Teensy 4.1 timestamp capturer (reference design, untested) |
 | `data/` | real captures (xz), drive dumps, firmware images, reference file, decoded `.tap` + reports |
 | `docs/` | design, bring-up, capture results, drive analysis, read-retry control, QFX format, photos, showcase |

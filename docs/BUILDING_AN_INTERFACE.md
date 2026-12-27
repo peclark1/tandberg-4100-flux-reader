@@ -47,6 +47,22 @@ The usual fix for inverted lines is an FTDI FT232R adapter with TXD and RXD inve
 `A50285BI`, the common clone serial): they **accept the EEPROM write without an error and keep the old
 setting**, so the lines stay non-inverted. Adapters based on CH340, CP2102 or PL2303 cannot invert at all.
 
+### A genuine FTDI USB-TTL cable (DTECH FT232RL)
+
+Once an FT232R cable has passed the test below and is set to inverted, it connects with just two resistors:
+
+![DTECH FT232RL USB-TTL cable to the service port](service-port-dtech-ttl.svg)
+
+| Cable wire (FTDI colours) | Connect to |
+| --- | --- |
+| RXD (yellow) | drive header **pin 1**, plus a **4.7 kΩ** pull-up from pin 1 to the cable's **VCC** |
+| TXD (orange) | **1 kΩ** in series, then drive header **pin 3** |
+| GND (black) | drive header **pin 12** |
+| VCC (red) | the pull-up only (5 V or 3.3 V, depending on the cable) |
+| CTS (brown), RTS (green) | not connected |
+
+Check the colours against your cable's label. Diagram source: `tools/make_adapter_svgs.py`.
+
 If you do want a USB-TTL adapter, it must be a **genuine** FTDI part (e.g. FTDI TTL-232R-5V, SparkFun
 DEV-09718, Adafruit FTDI Friend at 5 V). **Confirmed working (2026-12-27): a DTECH FT232RL USB-TTL cable**
 (serial `ABBL9PZO`) kept TXD and RXD inverted after an unplug and replug. Pin 1 still needs the 4.7 kΩ pull-up to +5 V, and a 1 kΩ resistor
@@ -114,22 +130,7 @@ and a clamp to keep the adapter's ±6-12 V swing off the drive's 5 V input:
 | 3 | TXD (data out) | **4.7 kΩ** in series, then drive header **pin 3** (drive IN). At pin 3: a **1N4148** (or 1N914) diode from pin 3 to GND, stripe towards pin 3, and another from pin 3 to +5 V, stripe towards +5 V |
 | 5 | GND | drive header **pin 12** |
 
-```
- USB-RS232 DB9                                 TDC 4100 rear header
-
- pin 2  RXD  <----------------+--------------  pin 1   drive OUT (open collector)
-                              |
-                            [4.7k]
-                              |
-                             +5V
-
- pin 3  TXD  ----[4.7k]-------+-------------->  pin 3   drive IN
-                              |
-                              +--|>|-- +5V     1N4148, stripe (|) at +5V
-                              +--|<|-- GND     1N4148, stripe (|) at pin 3
-
- pin 5  GND  ---------------------------------  pin 12  GND
-```
+![USB-RS232 adapter to the service port](service-port-usb-rs232.svg)
 
 +5 V can come from the drive's power connector or any USB 5 V source, with the grounds tied together. The
 clamp keeps pin 3 between about −0.6 and +5.6 V. This is the connection that first worked (2026-12-11), after the FTDI clones failed.

@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 600" width="980" height="600" font-family="Helvetica, Arial, sans-serif" font-size="13">
+<rect width="980" height="600" fill="#ffffff"/>
+<text x="32" y="38" font-size="19" font-weight="700" fill="#16181b">Service port with a plain USB-RS232 (DB9) adapter</text>
+<text x="32" y="60" fill="#5b626c">RS-232 is already inverted relative to TTL. Pull-up on the drive's output, clamp on its input. 19,200 baud, 8N1.</text>
+<rect x="40" y="100" width="260" height="300" rx="8" fill="#f4f5f7" stroke="#9aa1aa" stroke-width="1.5"/>
+<text x="170.0" y="122" text-anchor="middle" font-size="14" font-weight="700" fill="#16181b">USB-RS232 adapter</text>
+<text x="170.0" y="140" text-anchor="middle" font-size="11.5" font-weight="400" fill="#5b626c">DB9 male, not inverted</text>
+<rect x="294" y="184" width="12" height="12" rx="2" fill="#ffffff" stroke="#16181b" stroke-width="1.6"/>
+<text x="286" y="194.5" text-anchor="end" font-size="13" font-weight="700" fill="#16181b">DB9 pin 2  RXD</text>
+<text x="286" y="209" text-anchor="end" font-size="11" font-weight="400" fill="#5b626c">data in</text>
+<rect x="294" y="264" width="12" height="12" rx="2" fill="#ffffff" stroke="#16181b" stroke-width="1.6"/>
+<text x="286" y="274.5" text-anchor="end" font-size="13" font-weight="700" fill="#16181b">DB9 pin 3  TXD</text>
+<text x="286" y="289" text-anchor="end" font-size="11" font-weight="400" fill="#5b626c">data out, swings ±6…12 V</text>
+<rect x="294" y="344" width="12" height="12" rx="2" fill="#ffffff" stroke="#16181b" stroke-width="1.6"/>
+<text x="286" y="354.5" text-anchor="end" font-size="13" font-weight="700" fill="#16181b">DB9 pin 5  GND</text>
+<rect x="690" y="100" width="250" height="300" rx="8" fill="#f4f5f7" stroke="#9aa1aa" stroke-width="1.5"/>
+<text x="815.0" y="122" text-anchor="middle" font-size="14" font-weight="700" fill="#16181b">TDC 4100 rear service header</text>
+<text x="815.0" y="140" text-anchor="middle" font-size="11.5" font-weight="400" fill="#5b626c">odd pins = top row</text>
+<rect x="684" y="184" width="12" height="12" rx="2" fill="#ffffff" stroke="#16181b" stroke-width="1.6"/>
+<text x="704" y="194.5" text-anchor="start" font-size="13" font-weight="700" fill="#16181b">pin 1  OUT</text>
+<text x="704" y="209" text-anchor="start" font-size="11" font-weight="400" fill="#5b626c">BRDOUT*, open collector</text>
+<rect x="684" y="264" width="12" height="12" rx="2" fill="#ffffff" stroke="#16181b" stroke-width="1.6"/>
+<text x="704" y="274.5" text-anchor="start" font-size="13" font-weight="700" fill="#16181b">pin 3  IN</text>
+<text x="704" y="289" text-anchor="start" font-size="11" font-weight="400" fill="#5b626c">BRDIN*, TTL input</text>
+<rect x="684" y="344" width="12" height="12" rx="2" fill="#ffffff" stroke="#16181b" stroke-width="1.6"/>
+<text x="704" y="354.5" text-anchor="start" font-size="13" font-weight="700" fill="#16181b">pin 12  GND</text>
+<path d="M306 190 L684 190" fill="none" stroke="#1f5fd6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="400" cy="190" r="4" fill="#1f5fd6"/>
+<path d="M400 190 L400 178" fill="none" stroke="#d61f1a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M400 178 L400 122.0 L392 126.33333333333333 L408 135.0 L392 143.66666666666666 L408 152.33333333333334 L392 161.0 L408 169.66666666666666 L400 174.0 L400 118" fill="none" stroke="#d61f1a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="416" y="152.0" text-anchor="start" font-size="12" font-weight="700" fill="#d61f1a"></text>
+<text x="416" y="152" text-anchor="start" font-size="12" font-weight="700" fill="#d61f1a">4.7 kΩ pull-up</text>
+<text x="400" y="110" text-anchor="middle" font-size="12" font-weight="700" fill="#d61f1a">+5 V</text>
+<text x="560" y="182" text-anchor="start" font-size="11" font-weight="400" fill="#1f5fd6">drive → PC</text>
+<path d="M306 270 L362.0 270 L366.3333333333333 262 L375.0 278 L383.6666666666667 262 L392.3333333333333 278 L401.0 262 L409.6666666666667 278 L414.0 270 L470 270" fill="none" stroke="#00874b" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="388.0" y="256" text-anchor="middle" font-size="12" font-weight="700" fill="#00874b">4.7 kΩ</text>
+<path d="M470 270 L684 270" fill="none" stroke="#00874b" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="500" cy="270" r="4" fill="#00874b"/>
+<path d="M500 270 L500 250.0" fill="none" stroke="#16181b" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M500 230.0 L500 210" fill="none" stroke="#16181b" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M490 250.0 L510 250.0 L500 230.0 Z" fill="#16181b"/>
+<path d="M489 230.0 L511 230.0" fill="none" stroke="#16181b" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="518" y="244.0" text-anchor="start" font-size="12" font-weight="700" fill="#16181b">1N4148, stripe at +5 V</text>
+<text x="500" y="202" text-anchor="middle" font-size="12" font-weight="700" fill="#d61f1a">+5 V</text>
+<path d="M500 330 L500 310.0" fill="none" stroke="#16181b" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M500 290.0 L500 270" fill="none" stroke="#16181b" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M490 310.0 L510 310.0 L500 290.0 Z" fill="#16181b"/>
+<path d="M489 290.0 L511 290.0" fill="none" stroke="#16181b" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="518" y="304.0" text-anchor="start" font-size="12" font-weight="700" fill="#16181b">1N4148, stripe at pin 3</text>
+<path d="M500 330 L500 340" fill="none" stroke="#16181b" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M486 340 L514 340" fill="none" stroke="#16181b" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M491 345 L509 345" fill="none" stroke="#16181b" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M496 350 L504 350" fill="none" stroke="#16181b" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M306 350 L684 350" fill="none" stroke="#16181b" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="32" y="430" text-anchor="start" font-size="12.5" font-weight="400" fill="#16181b">+5 V: the drive's power connector (red wire) or any 5 V supply, with its ground tied to pin 12.</text>
+<text x="32" y="450" text-anchor="start" font-size="12.5" font-weight="400" fill="#16181b">The clamp holds pin 3 between about −0.6 V and +5.6 V while the adapter's TXD swings ±6…12 V.</text>
+<text x="32" y="470" text-anchor="start" font-size="12.5" font-weight="400" fill="#16181b">RS-232 receivers switch at about +1 V, so the drive's 0…5 V output on pin 1 reads correctly.</text>
+<text x="32" y="490" text-anchor="start" font-size="12.5" font-weight="400" fill="#16181b">This is the connection that first worked (2026-12-11). Any USB-RS232 adapter works; it is never inverted.</text>
+<text x="32" y="510" text-anchor="start" font-size="12.5" font-weight="400" fill="#16181b">Check: python3 tools/svcport.py /dev/ttyUSB0 unlock -v   →  00</text>
+</svg>
