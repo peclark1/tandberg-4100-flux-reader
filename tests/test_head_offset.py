@@ -302,8 +302,8 @@ def test_stop_takes_a_last_at_speed_sample(tmp_path):
 class RetryDrive:
     """Fake sg_raw: MODE SENSE / MODE SELECT on page 01h."""
 
-    def __init__(self, retries=24, accept=True):
-        self.retries, self.accept, self.calls = retries, accept, []
+    def __init__(self, retries=24, accept=True, wp=True):
+        self.retries, self.accept, self.calls, self.wp = retries, accept, [], wp
 
     def sg(self, *args):
         from types import SimpleNamespace as NS
@@ -312,7 +312,10 @@ class RetryDrive:
         if args[-6] == "1a":                                    # MODE SENSE(6)
             out = args[args.index("-o") + 1]
             with open(out, "wb") as f:
-                f.write(bytes([0x13, 0, 0x10, 0, 0x01, 0x0A, 0x28, self.retries, 0, 0, 0, 0, 0x10, 0, 0, 0]))
+                # as the real drive answered on 2026-12-27: header 17 06 92 08, an 8-byte block descriptor,
+                # then page 01h with the PS bit (81 0a 28 NN ...)
+                f.write(bytes([0x17, 0x06, 0x92 if self.wp else 0x12, 0x08, 0, 0, 0, 0, 0, 0, 0x02, 0,
+                               0x81, 0x0A, 0x28, self.retries, 0, 0, 0, 0, 0x10, 0, 0, 0]))
             return NS(returncode=0, stderr="")
         data = open(args[args.index("-i") + 1], "rb").read()    # MODE SELECT(6)
         if self.accept:
@@ -362,3 +365,17 @@ def test_sg_falls_back_to_the_generic_device(monkeypatch):
     r = d._sg("-r", "32", "{dev}", "1a", "00", "01", "00", "20", "00")
     assert r.returncode == 0 and d.sg_route == "/dev/sg1"
     assert [c[0] for c in tried] == ["sg_raw", "sg_raw"]             # no sudo needed
+
+
+def test_prime_refuses_a_cartridge_that_is_not_write_protected():
+    import pytest
+    from qicrecover.drive import DriveError
+    d = real(FakePort())
+    fake = RetryDrive(retries=1, wp=False)
+    d._sg = fake.sg
+    ran = []
+    d._sudo = lambda *cmd: ran.append(cmd)
+    with pytest.raises(DriveError, match="NOT write-protected"):
+        d.prime()
+    assert ran == []                                            # tape never moved
+    assert d.read_retries() == 1 and d.write_protected is False

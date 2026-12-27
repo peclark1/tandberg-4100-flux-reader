@@ -148,7 +148,8 @@ class RealDrive(DriveBackend):
         return r
 
     def read_retries(self):
-        """The drive's current read retry count, or None if it cannot be read."""
+        """The drive's current read retry count, or None if it cannot be read. Also notes the cartridge's
+        write-protect state from the same reply (mode parameter header byte 2, bit 7) in self.write_protected."""
         import tempfile
         fd, out = tempfile.mkstemp()
         os.close(fd)
@@ -159,6 +160,7 @@ class RealDrive(DriveBackend):
             os.remove(out)
         if r.returncode or len(data) < 8:
             return None
+        self.write_protected = bool(data[2] & 0x80)   # 2026-12-27: 0x92 with the SAFE switch set
         i = 4 + data[3]                   # header, then block descriptors
         if len(data) < i + 4 or data[i] & 0x3F != 0x01:
             return None
@@ -193,6 +195,10 @@ class RealDrive(DriveBackend):
 
     def prime(self):
         note = self.ensure_one_retry()
+        if getattr(self, "write_protected", None) is False:
+            raise DriveError("the drive reports the cartridge is NOT write-protected: set its switch to SAFE, "
+                             "reinsert it and run Setup again. The tape was not moved.")
+        note += "; the drive confirms the cartridge is write-protected"
         for cmd in (["mt", "-f", self.tape, "rewind"],
                     ["dd", f"if={self.tape}", "of=/dev/null", "bs=512", "count=1"],
                     ["mt", "-f", self.tape, "rewind"]):
