@@ -40,10 +40,63 @@ FORMATS = {14: "QIC-120", 17: "QIC-150"}   # last track index ($3713) after the 
 BOT_POS = -120.0           # engine coordinate of BOT
 STALL_S = 1.0              # counter unchanged this long while moving -> the drive stopped (BOT/EOT)
 MAX_ADDR = 1 << 20         # block number field: 20 bits
+MAX_PER_TRACK = 65536
+CAL_LIMIT = 2000           # counts: largest believable re-reference of the counter to the blocks      # no QIC track holds more blocks than this
 TEAR_LIMIT = 60            # counts two back-to-back counter reads may differ (~590 counts/s at read speed)
 MAX_MOTION_S = 150.0       # no single motion runs longer (a whole track is ~70 s at read speed)
 SETTLE_S = 3.0             # seconds of capture before the serial port is reopened (see svcport.Port.release)
 MIN_FREE = 3e9             # bytes free needed to start a capture (~16 MB/s at 16 MHz)
+
+
+def index_blocks(blocks, track, base, top=None, from_start=False):
+    """Tape block numbers -> position within the track. QIC-120 numbers blocks on across tracks (2026-12-27:
+    track 0 held 1..17,163; track 1's numbers ran past that), while the app works per track.
+
+    base[track] is the tape number just before the track's first block. It is learned once and then kept:
+    from the lowest CRC-good number of a pass that started at the track's own start (from_start), else from the
+    highest good number seen on the track before (top[track - 1]). Track 0 counts from 0. top[track] is kept up
+    to date with the highest good number seen on each track.
+    The header's track field (B0) must match the head's track, unless most good blocks disagree (then B0 is not
+    a track number on this tape and is ignored). Failed blocks outside the track's plausible range are dropped:
+    their numbers are not checked by anything. Returns (blocks with .addr converted, note)."""
+    top = {} if top is None else top
+    good = [b for b in blocks if b.crc_ok]
+    on_track = [b for b in good if b.track == track]
+    use_b0 = len(on_track) * 2 >= len(good)
+    notes = []
+    if good and not use_b0:
+        notes.append(f"header track field disagrees on {len(good) - len(on_track)} of {len(good)} good blocks"
+                     " - ignored")
+    elif len(on_track) < len(good):
+        notes.append(f"{len(good) - len(on_track)} good block(s) from another track dropped (head between tracks?)")
+    ref = on_track if use_b0 else good
+    if track not in base:
+        if track == 0:
+            base[0] = 0
+        elif from_start and ref:
+            base[track] = min(b.addr for b in ref) - 1
+            prev = top.get(track - 1)
+            if prev is not None and prev != base[track]:
+                notes.append(f"track {track} starts at tape block {base[track] + 1}; track {track - 1} ended at "
+                             f"{prev} as far as read")
+        elif top.get(track - 1) is not None:
+            base[track] = top[track - 1]
+        else:
+            notes.append("block numbering of this track not known yet - read it from its start first")
+            return [], "; ".join(notes)
+    b0 = base[track]
+    out = []
+    for b in blocks:
+        if b.crc_ok and use_b0 and b.track != track:
+            continue
+        i = b.addr - b0
+        if not 0 <= i < MAX_PER_TRACK:
+            continue
+        if b.crc_ok:
+            top[track] = max(top.get(track, -1), b.addr)
+        b.addr = i
+        out.append(b)
+    return out, "; ".join(notes)
 
 
 class RealDrive(DriveBackend):
@@ -60,6 +113,10 @@ class RealDrive(DriveBackend):
         self.head_offset = 0
         self._unit = None
         self.cal = {}                # track -> raw counter minus engine position ("bot": from the BOT rewind)
+        self.track_base = {}         # track -> tape block number just before its first block (saved by the engine)
+        self.track_top = {}          # track -> highest good tape block number seen on it (saved by the engine)
+        self.learned = None          # the engine's Cartridge once set up
+        self.index_note = ""
         self.cur_track = 0
         self.at_end = False          # tape is standing at BOT/EOT (after the prime or a drive-stopped pass)
         self.end_side = None         # "BOT" / "EOT" while standing there
@@ -118,6 +175,9 @@ class RealDrive(DriveBackend):
         if self.fmt and self.fmt != fmt:
             raise DriveError(f"the drive identified the cartridge as {fmt}, not {self.fmt}")
         self.fmt = fmt
+        lc = getattr(self, "learned", None)          # the engine's cartridge, with what it learned from the tape
+        if lc is not None and (lc.format, lc.tracks) == (fmt, last + 1):
+            return lc
         return Cartridge(format=fmt, tracks=last + 1, blocks_per_track=16000,
                          track_length=int(2 * 860 + 16000 * 2.68), lead_in=860, counts_per_block=2.68)
 
@@ -477,9 +537,10 @@ class RealDrive(DriveBackend):
                                 capture=capture, reverse=rev, log=lambda *a: None)
         cart = self.cartridge()
         track = self.track()
-        # block numbers are 20-bit; blocks_per_track is only an estimate (2026-12-27: a cartridge with more than
-        # 16,000 blocks per track lost everything past block 15,999 to the old filter)
-        blocks = [b for b in blocks if 0 <= b.addr < MAX_ADDR]
+        # block numbers are 20-bit and run on across tracks: convert to the position within this track
+        start = cart.direction(track) == self.capture_dirs.get(capture) and bool(self.capture_ref.get(capture))
+        blocks, self.index_note = index_blocks([b for b in blocks if 0 <= b.addr < MAX_ADDR], track,
+                                               self.track_base, self.track_top, from_start=start)
         counter = self._block_counters(capture, blocks, rev)
         if counter is not None and self.capture_ref.get(capture) and not rev:
             # first pass from an end of the tape: reference the counter to the blocks themselves
@@ -487,7 +548,14 @@ class RealDrive(DriveBackend):
             good = [i for i, b in enumerate(blocks) if b.crc_ok and not np.isnan(counter[i])]
             if len(good) >= 100:
                 res = [counter[i] - cart.block_position(track, blocks[i].addr) for i in good]
-                self.cal[track] = float(np.median(res))
+                new_cal = float(np.median(res))
+                # the ends of the tape tie the counter down to a few hundred counts; a larger shift means the
+                # block numbers are not what we think (2026-12-27: track 1 shifted by ~50,000) - keep the old one
+                if abs(new_cal - self._cal(track)) <= CAL_LIMIT:
+                    self.cal[track] = new_cal
+                else:
+                    self.index_note = (self.index_note + "; " if self.index_note else "") + (
+                        f"counter re-reference refused: shift {new_cal - self._cal(track):+.0f} counts")
         out = []
         for i, b in enumerate(blocks):
             bad = [i for i, m in enumerate(b.mask) if m] if not b.crc_ok else []

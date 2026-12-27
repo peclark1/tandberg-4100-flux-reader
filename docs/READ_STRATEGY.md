@@ -185,3 +185,23 @@ What follows for recovery:
   blocks within 1 % and p10 quality within 3 points), takes its middle, and reports whether a fall-off was
   actually seen on each side. With ±4 on a well-aligned tape it will see none, and says so.
 
+
+## Block numbering across tracks (2026-12-27)
+
+On the COBOL/400 QIC-120 cartridge, track 0 held tape blocks 1..17,163, and track 1's block numbers did not
+restart at 1: the numbering runs on across tracks. The app works with positions within a track, so the real-drive
+backend (`index_blocks` in `qicrecover/real.py`) converts the numbers:
+
+- Each track gets a base, which is the tape number just before its first block. Track 0's base is 0. For any
+  other track, the base comes from the lowest CRC-good number of a survey that started at that track's own
+  start. If no such survey exists, the base is the highest good number read on the track before it.
+- The base and the highest number per track are saved in `project.json` (`track_base`, `track_top`).
+- Good blocks whose header track field (B0) is a different track are dropped. If most good blocks disagree
+  with the head's track, B0 is ignored.
+- Failed blocks whose number falls outside the track are dropped. Nothing checks those numbers.
+- The counter is re-referenced to the blocks only if the shift is 2,000 counts or less (`CAL_LIMIT`).
+  Before this fix, the raw numbers shifted track 1 by ~50,000 counts, so the app thought the tape was
+  far past BOT.
+
+To look at a pass without moving the tape, run `tools/redecode_pass.py PROJECT --headers PASS_ID`.
+`--forget-track TRACK` clears a track that was read before the fix, so the next survey reads it afresh.

@@ -7,6 +7,10 @@ along; this recovers it without moving the tape. Counter values are kept for blo
 
     python3 tools/redecode_pass.py PROJECT                 # list the passes and their captures
     python3 tools/redecode_pass.py PROJECT PASS_ID [...]   # decode those passes again
+    ... --headers PASS_ID        show what the block headers of that pass say (track field, number range);
+                                 changes nothing
+    ... --forget-track TRACK     delete every reading on TRACK and its numbering, so the app surveys it afresh
+                                 (2026-12-27: track 1 read before the per-track numbering fix)
     ... --mark-surveyed TRACK    also record TRACK as surveyed and clear a slip stop raised by that pass's own
                                  check (2026-12-27: a false stop at the end of track 0 would otherwise make
                                  Retry read the whole track again)
@@ -19,9 +23,22 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from qicrecover.drive import Cartridge  # noqa: E402
-from qicrecover.real import MAX_ADDR  # noqa: E402
+from qicrecover.real import MAX_ADDR, index_blocks  # noqa: E402
 
 RATE = 16e6
+
+
+def decode(row, cart):
+    from qicflux import formats as F
+    from qicflux.fluxio import open_flux
+    from qicflux.pipeline import decode_capture
+    pid, kind, track, direction, cap, _ = row
+    fmt = {"QIC-120": F.QIC120, "QIC-150": F.QIC150, "QIC-525": F.QIC525}[cart.format]
+    rev = direction != cart.direction(track)
+    print(f"pass {pid}: decoding {cap} ({'reverse' if rev else 'forward'}) ...", flush=True)
+    blocks = decode_capture(open_flux(cap, samplerate=RATE, channel=0, edges="rising"), fmt,
+                            capture=cap, reverse=rev, log=lambda *a: None)
+    return [b for b in blocks if 0 <= b.addr < MAX_ADDR]
 
 
 def main():
@@ -31,6 +48,12 @@ def main():
         i = args.index("--mark-surveyed")
         mark = int(args[i + 1])
         del args[i:i + 2]
+    opt = {}
+    for flag in ("--headers", "--forget-track"):
+        if flag in args:
+            i = args.index(flag)
+            opt[flag] = int(args[i + 1])
+            del args[i:i + 2]
     sys.argv = [sys.argv[0]] + args
     if len(sys.argv) < 2:
         sys.exit(__doc__)
@@ -39,6 +62,35 @@ def main():
     cart = Cartridge(**meta["cartridge"])
     db = sqlite3.connect(os.path.join(proj, "blocks.sqlite"))
     passes = {r[0]: r for r in db.execute("select id, kind, track, direction, capture, note from passes order by id")}
+    pj = os.path.join(proj, "project.json")
+    base = {int(k): v for k, v in (meta.get("track_base") or {}).items()}
+    top = {int(k): v for k, v in (meta.get("track_top") or {}).items()}
+    if "--forget-track" in opt:
+        t = opt["--forget-track"]
+        with db:
+            n = db.execute("delete from readings where track = ?", (t,)).rowcount
+        meta["track_done"] = [x for x in meta.get("track_done", []) if x != t]
+        for d in ("track_base", "track_top"):
+            (meta.get(d) or {}).pop(str(t), None)
+        meta["slip_lock"] = None
+        meta["plan"] = []
+        json.dump(meta, open(pj, "w"), indent=1)
+        print(f"track {t}: {n} readings deleted; it will be surveyed again")
+        return
+    if "--headers" in opt:
+        from collections import Counter
+        pid = opt["--headers"]
+        blocks = decode(passes[pid], cart)
+        good = [b for b in blocks if b.crc_ok]
+        print(f"pass {pid}: {len(blocks)} blocks, {len(good)} CRC-good")
+        print("  header track field (good blocks):", dict(Counter(b.track for b in good).most_common(6)))
+        if good:
+            a = sorted(b.addr for b in good)
+            print(f"  block numbers (good): {a[0]} .. {a[-1]}, median {a[len(a) // 2]}")
+            print("  first 10 in tape order:", [(b.track, b.addr) for b in good[:10]])
+        bad = [b.addr for b in blocks if not b.crc_ok]
+        print(f"  failed blocks: {len(bad)}, numbers over 100000: {sum(x > 100000 for x in bad)}")
+        return
     if len(sys.argv) == 2 and mark is None:
         for pid, kind, track, direction, cap, note in passes.values():
             n, hi = db.execute("select count(*), max(addr) from readings where pass_id = ?", (pid,)).fetchone()
@@ -46,10 +98,6 @@ def main():
             print(f"pass {pid:>3}  {kind:<9} track {track:>2} {direction:<8} {n:>6} readings, highest block "
                   f"{hi}  ({here})  {note or ''}")
         return
-    from qicflux import formats as F
-    from qicflux.fluxio import open_flux
-    from qicflux.pipeline import decode_capture
-    fmt = {"QIC-120": F.QIC120, "QIC-150": F.QIC150, "QIC-525": F.QIC525}[cart.format]
     for pid in map(int, sys.argv[2:]):
         _, kind, track, direction, cap, _ = passes[pid]
         if not cap or not os.path.exists(cap):
@@ -62,11 +110,11 @@ def main():
             if c is not None:
                 old.setdefault(addr, c)
         n0 = db.execute("select count(*) from readings where pass_id = ?", (pid,)).fetchone()[0]
-        rev = direction != cart.direction(track)
-        print(f"pass {pid}: decoding {cap} ({'reverse' if rev else 'forward'}) ...", flush=True)
-        blocks = decode_capture(open_flux(cap, samplerate=RATE, channel=0, edges="rising"), fmt,
-                                capture=cap, reverse=rev, log=lambda *a: None)
-        blocks = [b for b in blocks if 0 <= b.addr < MAX_ADDR]
+        blocks = decode(passes[pid], cart)
+        blocks, note = index_blocks(blocks, track, base, top, from_start=(kind == "survey"
+                                                                         and track not in base))
+        if note:
+            print(f"pass {pid}: {note}")
         rows = []
         for b in blocks:
             bad = [i for i, m in enumerate(b.mask) if m] if not b.crc_ok else []
@@ -82,9 +130,11 @@ def main():
         good = [r[2] for r in rows if r[4]]
         print(f"pass {pid}: {n0} readings before, {len(rows)} now ({len(good)} CRC-good, blocks "
               f"{min(good) if good else '-'}..{max(good) if good else '-'})")
+    meta = json.load(open(pj))
+    meta["track_base"] = {str(k): v for k, v in base.items()}
+    meta["track_top"] = {str(k): v for k, v in top.items()}
+    json.dump(meta, open(pj, "w"), indent=1)
     if mark is not None:
-        pj = os.path.join(proj, "project.json")
-        meta = json.load(open(pj))
         meta["track_done"] = sorted(set(meta.get("track_done", [])) | {mark})
         was = meta.get("slip_lock")
         meta["slip_lock"] = None

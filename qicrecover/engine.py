@@ -95,6 +95,8 @@ class Engine:
         self.drive_ready = False      # setup ran in THIS run of the engine (a resumed project needs it again)
         self.seen_at = {}             # (track, addr) -> counter where the survey saw the block (good reads)
         self.spacing_learned = False  # counts_per_block taken from this cartridge's first surveyed track
+        self.track_base = {}          # track -> tape block number before its first block (real drive; see real.py)
+        self.track_top = {}           # track -> highest good tape block number seen on it
         self.state = "new"
         self.action = None
         self.stop_flag = threading.Event()
@@ -146,6 +148,8 @@ class Engine:
                 "track_blank": sorted(self.track_blank), "plan": self.plan,
                 "slip_lock": self.slip_lock, "interrupted": self.interrupted,
                 "alignment": self.alignment, "spacing_learned": self.spacing_learned,
+                "track_base": {str(k): v for k, v in self._track_base().items()},
+                "track_top": {str(k): v for k, v in self.track_top.items()},
                 "regions": [asdict(r) for r in self.regions]}
         with open(os.path.join(self.dir, "project.json"), "w") as f:
             json.dump(meta, f, indent=1)
@@ -165,6 +169,8 @@ class Engine:
         self.interrupted = meta.get("interrupted")
         self.alignment = meta.get("alignment", {})
         self.spacing_learned = meta.get("spacing_learned", False)
+        self.track_base = {int(k): v for k, v in (meta.get("track_base") or {}).items()}
+        self.track_top = {int(k): v for k, v in (meta.get("track_top") or {}).items()}
         self.regions = [Region(**r) for r in meta.get("regions", [])]
         for (track, addr, ok, bad, src) in self.db.execute("select track, addr, ok, bad, source from readings"):
             self._merge(track, addr, bool(ok), json.loads(bad), src)
@@ -304,6 +310,11 @@ class Engine:
                 self.log("resuming the project with the cartridge in the drive (same format and track count - "
                          "make sure it is the same cartridge)")
             self.cart = cart
+            if hasattr(self.b, "track_base"):          # the real drive numbers blocks across tracks
+                self.b.track_base.update(self.track_base)
+                self.b.track_top.update(self.track_top)
+            if hasattr(self.b, "learned"):
+                self.b.learned = self.cart                # it works from what was learned about this tape
             self.drive_ready = True
             self.log(f"cartridge: {self.cart.format}, {self.cart.tracks} tracks, "
                      f"track length {self.cart.track_length} counts")
@@ -355,9 +366,7 @@ class Engine:
                     self._pass("position", t, back, None, None, reason=f"wind to the start of track {t}")
                 self.ctx = {"kind": "survey"}
                 n = self._pass("survey", t, d, start=None, end=None, reason=f"survey track {t}")
-                at_eot = (self.b.position() if d == FORWARD and getattr(self.b, "end_side", None) == "EOT"
-                          else None)
-                self._learn_size(at_eot)
+                self._learn_size()
                 self._mark_missing(t)
                 self._drop_doubtful(t)
                 self.track_done.add(t)
@@ -436,6 +445,16 @@ class Engine:
                      f"{', '.join(map(str, drop))} outside the track's good blocks {lo}..{hi}, seen once, no "
                      "damaged neighbours (most likely not a real block)", "warn")
         return drop
+
+    def _track_base(self):
+        tb = dict(self.track_base)
+        tb.update(getattr(self.b, "track_base", None) or {})
+        self.track_base = tb
+        tt = dict(self.track_top)
+        for k, v in (getattr(self.b, "track_top", None) or {}).items():
+            tt[k] = max(v, tt.get(k, v))
+        self.track_top = tt
+        return tb
 
     def _learn_size(self, ended_at_eot=None):
         """blocks_per_track and track_length start as estimates. Grow them to what the tape shows: the highest
@@ -1054,6 +1073,11 @@ class Engine:
                      + f"): {len(rds)} blocks read, {sum(r.ok for r in rds)} good"
                      + (f", median timing quality {q_med:.0f}" if q_med is not None else "") + f"; ended: {ended}")
             self.last_readings = rds
+            note = getattr(self.b, "index_note", "")
+            if note:
+                self.log(f"track {track}: {note}", "warn")
+            if direction == FORWARD and getattr(self.b, "end_side", None) == "EOT":
+                self._learn_size(ended_at_eot=p1)
             self._slip_check(rds, track)
             if kind == "survey":            # where each block really is: the reference for later slip checks
                 for r in rds:
