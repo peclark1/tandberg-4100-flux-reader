@@ -90,9 +90,10 @@ def bits_525(blocks, track: int = 0, long_pre: int = 3000, pre: int = 450, post:
 
 
 # ------------------------------------------------------------------ QIC-150
-def bits_150(items: List[Tuple[str, bytes]], track: int = 0, pre: int = 200, post: int = 8) -> np.ndarray:
+def bits_150(items: List[Tuple[str, bytes]], track: int = 0, pre: int = 200, post: int = 8,
+             start: int = 1) -> np.ndarray:
     parts = [ones(16000)]
-    num = 1
+    num = start
     buf = bytearray()
     blocks = []
     for kind, data in items:
