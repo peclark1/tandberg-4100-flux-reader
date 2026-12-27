@@ -216,6 +216,15 @@ class RealDrive(DriveBackend):
                     hint = ""
                 raise DriveError(f"{' '.join(cmd)} failed: {r.stderr.strip()}{hint}")
         fmt, cur = self.p.peek(SPEED_FMT), self.p.peek(SPEED_NOW)
+        if fmt != cur and 1 <= fmt <= 6:
+            # 2026-12-27, a QIC-120 cartridge at speed index 6 (bit cell 693 ns, the scratch tape: 5): with the
+            # drive's retries at 1 its one-block read failed and $2880 stayed at the previous cartridge's 5.
+            # Writing $205E into $2880 (the one-byte poke of `svcport.py speed fix`) was all it took: an 8 s
+            # pass from BOT then decoded 2,056 of 2,059 blocks.
+            r = self.p.command(0xC0, bytes([0x80, 0x28, fmt]), 1)
+            cur = self.p.peek(SPEED_NOW)
+            note += (f"; {read_note}, so the start speed was set to this cartridge's {fmt} through the service "
+                     f"port (reply {r.hex() or 'none'})")
         if fmt != cur:
             raise DriveError(f"after the prime read the drive's start speed is {cur} but this cartridge reads at "
                              f"{fmt}, so the drive has not set itself up for this cartridge ({read_note}). "

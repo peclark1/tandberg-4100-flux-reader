@@ -379,3 +379,23 @@ def test_prime_refuses_a_cartridge_that_is_not_write_protected():
         d.prime()
     assert ran == []                                            # tape never moved
     assert d.read_retries() == 1 and d.write_protected is False
+
+
+def test_prime_sets_the_start_speed_when_the_drive_read_fails():
+    """2026-12-27: QIC-120 at speed index 6; the one-block read failed (EIO) and $2880 stayed 5."""
+    from types import SimpleNamespace as NS
+    from qicrecover.real import SPEED_FMT, SPEED_NOW
+
+    class P(FakePort):
+        def command(self, cmd, args, n):
+            assert cmd == 0xC0 and args[:2] == bytes([0x80, 0x28])     # poke $2880 only
+            self.mem[0x2880] = args[2]
+            return b"\x00"
+    p = P()
+    p.mem[SPEED_FMT], p.mem[SPEED_NOW] = 6, 5
+    d = real(p)
+    d._sg = RetryDrive(retries=1).sg
+    d._sudo = lambda *cmd: NS(returncode=1 if cmd[0] == "dd" else 0, stderr="dd: IO error: Input/output error")
+    note = d.prime()
+    assert p.mem[SPEED_NOW] == 6
+    assert "prime read failed" in note and "start speed was set to this cartridge's 6" in note
