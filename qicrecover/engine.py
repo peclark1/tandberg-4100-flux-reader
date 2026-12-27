@@ -166,6 +166,13 @@ class Engine:
         for (track, addr, ok, bad, src) in self.db.execute("select track, addr, ok, bad, source from readings"):
             self._merge(track, addr, bool(ok), json.loads(bad), src)
         self.pass_count = self.db.execute("select count(*) from passes").fetchone()[0]
+        if self.cart and any([self._drop_doubtful(t) for t in sorted(self.track_done)]):
+            if self.regions:
+                self.build_map()
+                if self.plan:
+                    self.plan = []
+                    self.log("the damage map changed (doubtful readings no longer count): make the re-read plan "
+                             "again", "warn")
         # projects from before the counter column: on the real drive a reading's pos is its counter value
         for (track, addr, ctr) in self.db.execute(
                 "select r.track, r.addr, coalesce(r.counter, r.pos) from readings r join passes p "
@@ -340,6 +347,7 @@ class Engine:
                 self.ctx = {"kind": "survey"}
                 n = self._pass("survey", t, d, start=None, end=None, reason=f"survey track {t}")
                 self._mark_missing(t)
+                self._drop_doubtful(t)
                 self.track_done.add(t)
                 snap = self._snapshot()
                 bad = sum(1 for (tr, a), st in snap.items() if tr == t and st == BAD)
@@ -391,6 +399,31 @@ class Engine:
         if n:
             self.log(f"track {track}: {n} block(s) never read (missing between good blocks) - marked bad", "warn")
         return n
+
+    def _drop_doubtful(self, track):
+        """A CRC-failed reading carries an unchecked block number. One that lies outside the track's range of
+        good block numbers, was read only once, and has no failed neighbour within two blocks is most likely
+        not a block at all: on 2026-12-27 a "block 0" (quality 0) decoded once near BOT, and a later pass over
+        that stretch found nothing, so re-reads could never recover it. It goes back to unread; the reading
+        stays in the database, and a second failed reading of that number makes it count again. A damaged
+        stretch at either end of a track leaves several adjacent failures, so it still counts."""
+        with self.blocks_lock:
+            good = [a for (t, a), b in self.blocks.items() if t == track and b["state"] in (GOOD, RECOVERED)]
+            if not good:
+                return []
+            lo, hi = min(good), max(good)
+            failed = {a for (t, a), b in self.blocks.items() if t == track and b["state"] == BAD}
+            drop = [a for a in sorted(failed) if (a < lo or a > hi) and self.blocks[(track, a)]["reads"] == 1
+                    and self.blocks[(track, a)].get("src") != "missing"
+                    and not any(a + d in failed for d in (-2, -1, 1, 2))]
+            for a in drop:
+                self.blocks[(track, a)]["state"] = UNREAD
+                self.blocks[(track, a)]["doubtful"] = True
+        if drop:
+            self.log(f"track {track}: not counted as damage - failed reading(s) with block number(s) "
+                     f"{', '.join(map(str, drop))} outside the track's good blocks {lo}..{hi}, seen once, no "
+                     "damaged neighbours (most likely not a real block)", "warn")
+        return drop
 
     def build_map(self):
         """Group bad blocks into regions per track."""

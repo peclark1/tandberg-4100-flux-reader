@@ -214,3 +214,46 @@ def test_slip_check_uses_where_the_survey_saw_the_blocks():
     e._slip_check(pass_(odd_last=True), track)     # one odd reading at the end -> fine
     with pytest.raises(Interlock):                 # real slip: 60 counts over the pass -> caught
         e._slip_check(pass_(drift=60), track)
+
+
+def test_lone_failed_block_outside_the_good_range_is_not_damage():
+    """2026-12-27: a "block 0" decoded once near BOT (CRC bad, quality 0); a later pass over that stretch
+    found nothing, so it could never be recovered."""
+    from qicrecover.engine import UNREAD
+    d, e = make()
+    e.setup(True)
+    e.survey(tracks=[0])
+    good = [a for (t, a), b in e.blocks.items() if t == 0 and b["state"] in (GOOD, RECOVERED)]
+    lo, hi = min(good), max(good)
+    for (t, a), b in list(e.blocks.items()):          # a clean track, so only our test blocks are damaged
+        if t == 0 and b["state"] == BAD:
+            b["state"] = GOOD
+    e._merge(0, lo - 1, False, list(range(16)), "flux")            # lone phantom before the first good block
+    for a in (hi + 1, hi + 2, hi + 3):                             # a real damaged tail: adjacent failures
+        e._merge(0, a, False, list(range(16)), "flux")
+    assert e._drop_doubtful(0) == [lo - 1]
+    assert e.blocks[(0, lo - 1)]["state"] == UNREAD
+    assert all(e.blocks[(0, a)]["state"] == BAD for a in (hi + 1, hi + 2, hi + 3))
+    e._merge(0, lo - 1, False, list(range(16)), "flux")            # read (and failed) again: corroborated
+    assert e._drop_doubtful(0) == [] and e.blocks[(0, lo - 1)]["state"] == BAD
+
+
+def test_reload_drops_a_phantom_from_an_older_project():
+    d, e = make()
+    e.setup(True)
+    e.survey(tracks=[0])
+    hi = max(a for (t, a), b in e.blocks.items() if t == 0 and b["state"] in (GOOD, RECOVERED))
+    ph = hi + 50                                                    # a lone phantom past the last good block
+    with e.db_lock:                                                 # as stored by an older version
+        e.db.execute("insert into readings(pass_id, track, addr, pos, ok, bad, source, quality, missing) "
+                     "values(1, 0, ?, 0, 0, '[0,1,2]', 'flux', 0, 3)", (ph,))
+        e.db.commit()
+    e._merge(0, ph, False, [0, 1, 2], "flux")
+    e.build_map()
+    e.make_plan()
+    assert any(ph in r.addrs for r in e.regions) and e.plan
+    e._save()
+    e2 = Engine(SimDrive(blocks_per_track=1500, speedup=1e6, analyzer_dropout=0), e.dir,
+                settings=Settings(min_rest_s=2, reverse_rest_s=3))
+    assert not any(ph in r.addrs for r in e2.regions)              # map rebuilt without it
+    assert e2.plan == []                                            # plan to be made again
