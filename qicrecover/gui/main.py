@@ -414,6 +414,11 @@ class MainWindow(QMainWindow):
         a = max(self.furthest(), self.current)
         if self.current == MAP and self.done(SURVEY):
             a = max(a, PLAN)
+        if self.summary.get("survey_complete"):
+            # a finished project can be looked at and exported without the drive (2026-12-27: reopening one
+            # forced the user back through Setup). Anything that moves the tape still needs Setup - the engine
+            # refuses it otherwise.
+            a = EXPORT
         return a
 
     def go(self, i):
