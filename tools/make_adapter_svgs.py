@@ -116,13 +116,13 @@ def dtech():
     s = Svg('Service port with a genuine FTDI USB-TTL cable (DTECH FT232RL)',
             'TXD and RXD must be inverted in the adapter first (tools/ft232r_invert.py). 19,200 baud, 8N1.')
     ax, ay = 40, 100
-    s.box(ax, ay, 260, 300, 'DTECH FT232RL USB-TTL', 'set to inverted, serial ABBL9PZO')
+    s.box(ax, ay, 260, 300, 'DTECH FT232RL USB-TTL (5 V)', 'set to inverted, serial ABBL9PZO')
     px = ax + 260
-    yv, yr, yt, yg = ay + 50, ay + 130, ay + 190, ay + 250
-    s.pin(px, yv, 'VCC  (red)', '5 V or 3.3 V, pull-up only')
-    s.pin(px, yr, 'RXD  (yellow)', 'data in')
-    s.pin(px, yt, 'TXD  (orange)', 'data out')
-    s.pin(px, yg, 'GND  (black)')
+    yv, yr, yt, yg = ay + 64, ay + 130, ay + 190, ay + 250
+    s.pin(px, yv, 'socket 3  VCC  (red)', '+5 V, pull-up only')
+    s.pin(px, yr, 'socket 5  RXD  (yellow)', 'data in')
+    s.pin(px, yt, 'socket 4  TXD  (orange)', 'data out')
+    s.pin(px, yg, 'socket 1  GND  (black)')
     dx, (d1, d3, d12) = drive_box(s, 690, 100)
     # RX <- pin 1, with pull-up from pin 1 to VCC
     jx = 520
@@ -140,10 +140,10 @@ def dtech():
     # GND
     s.line([(px + 6, yg), (dx - 6, d12)], INK)
     s.notes(430, [
-        'Wire colours are the FTDI standard (TTL-232R): black GND, red VCC, orange TXD, yellow RXD; brown CTS and green',
-        '  RTS stay unconnected. Check the label on your cable.',
-        'The drive\'s output (pin 1) can only pull low, so it needs the pull-up. Tie it to the cable\'s own VCC: 5 V on a 5 V',
-        '  cable, 3.3 V on a 3.3 V one (the drive reads 3.3 V as high, and the adapter never sees more than its own supply).',
+        'DTECH 6-pin socket (FTDI standard colours, confirmed from the DTECH pinout): 1 GND black, 2 CTS brown, 3 VCC red,',
+        '  4 TXD orange, 5 RXD yellow, 6 RTS green. CTS and RTS stay unconnected.',
+        'The drive\'s output (pin 1) can only pull low, so it needs the pull-up, tied to the cable\'s own VCC (+5 V on this',
+        '  cable). On a 3.3 V cable, the same wiring pulls up to 3.3 V, which the drive still reads as high.',
         'No diode clamp is needed (that is only for an RS-232 adapter\'s ±12 V). Nothing else is connected to VCC.',
         'Check: python3 tools/svcport.py /dev/ttyUSB0 unlock -v   →  00',
     ])

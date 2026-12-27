@@ -53,15 +53,16 @@ Once an FT232R cable has passed the test below and is set to inverted, it connec
 
 ![DTECH FT232RL USB-TTL cable to the service port](service-port-dtech-ttl.svg)
 
-| Cable wire (FTDI colours) | Connect to |
-| --- | --- |
-| RXD (yellow) | drive header **pin 1**, plus a **4.7 kΩ** pull-up from pin 1 to the cable's **VCC** |
-| TXD (orange) | **1 kΩ** in series, then drive header **pin 3** |
-| GND (black) | drive header **pin 12** |
-| VCC (red) | the pull-up only (5 V or 3.3 V, depending on the cable) |
-| CTS (brown), RTS (green) | not connected |
+| DTECH socket pin | Signal | Colour | Connect to |
+| --- | --- | --- | --- |
+| 5 | RXD | yellow | drive header **pin 1**, plus a **4.7 kΩ** pull-up from pin 1 to the cable's **VCC** |
+| 4 | TXD | orange | **1 kΩ** in series, then drive header **pin 3** |
+| 1 | GND | black | drive header **pin 12** |
+| 3 | VCC (+5 V on the DTECH) | red | the pull-up only |
+| 2, 6 | CTS, RTS | brown, green | not connected |
 
-Check the colours against your cable's label. Diagram source: `tools/make_adapter_svgs.py`.
+The DTECH FT232RL cable is the 5.0 V TTL version; its socket follows FTDI's standard colours (pinout
+confirmed from the DTECH listing). Other cables: check the colours against the label. Diagram source: `tools/make_adapter_svgs.py`.
 
 If you do want a USB-TTL adapter, it must be a **genuine** FTDI part (e.g. FTDI TTL-232R-5V, SparkFun
 DEV-09718, Adafruit FTDI Friend at 5 V). **Confirmed working (2026-12-27): a DTECH FT232RL USB-TTL cable**

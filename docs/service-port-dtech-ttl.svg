@@ -3,19 +3,19 @@
 <text x="32" y="38" font-size="19" font-weight="700" fill="#16181b">Service port with a genuine FTDI USB-TTL cable (DTECH FT232RL)</text>
 <text x="32" y="60" fill="#5b626c">TXD and RXD must be inverted in the adapter first (tools/ft232r_invert.py). 19,200 baud, 8N1.</text>
 <rect x="40" y="100" width="260" height="300" rx="8" fill="#f4f5f7" stroke="#9aa1aa" stroke-width="1.5"/>
-<text x="170.0" y="122" text-anchor="middle" font-size="14" font-weight="700" fill="#16181b">DTECH FT232RL USB-TTL</text>
+<text x="170.0" y="122" text-anchor="middle" font-size="14" font-weight="700" fill="#16181b">DTECH FT232RL USB-TTL (5 V)</text>
 <text x="170.0" y="140" text-anchor="middle" font-size="11.5" font-weight="400" fill="#5b626c">set to inverted, serial ABBL9PZO</text>
-<rect x="294" y="144" width="12" height="12" rx="2" fill="#ffffff" stroke="#16181b" stroke-width="1.6"/>
-<text x="286" y="154.5" text-anchor="end" font-size="13" font-weight="700" fill="#16181b">VCC  (red)</text>
-<text x="286" y="169" text-anchor="end" font-size="11" font-weight="400" fill="#5b626c">5 V or 3.3 V, pull-up only</text>
+<rect x="294" y="158" width="12" height="12" rx="2" fill="#ffffff" stroke="#16181b" stroke-width="1.6"/>
+<text x="286" y="168.5" text-anchor="end" font-size="13" font-weight="700" fill="#16181b">socket 3  VCC  (red)</text>
+<text x="286" y="183" text-anchor="end" font-size="11" font-weight="400" fill="#5b626c">+5 V, pull-up only</text>
 <rect x="294" y="224" width="12" height="12" rx="2" fill="#ffffff" stroke="#16181b" stroke-width="1.6"/>
-<text x="286" y="234.5" text-anchor="end" font-size="13" font-weight="700" fill="#16181b">RXD  (yellow)</text>
+<text x="286" y="234.5" text-anchor="end" font-size="13" font-weight="700" fill="#16181b">socket 5  RXD  (yellow)</text>
 <text x="286" y="249" text-anchor="end" font-size="11" font-weight="400" fill="#5b626c">data in</text>
 <rect x="294" y="284" width="12" height="12" rx="2" fill="#ffffff" stroke="#16181b" stroke-width="1.6"/>
-<text x="286" y="294.5" text-anchor="end" font-size="13" font-weight="700" fill="#16181b">TXD  (orange)</text>
+<text x="286" y="294.5" text-anchor="end" font-size="13" font-weight="700" fill="#16181b">socket 4  TXD  (orange)</text>
 <text x="286" y="309" text-anchor="end" font-size="11" font-weight="400" fill="#5b626c">data out</text>
 <rect x="294" y="344" width="12" height="12" rx="2" fill="#ffffff" stroke="#16181b" stroke-width="1.6"/>
-<text x="286" y="354.5" text-anchor="end" font-size="13" font-weight="700" fill="#16181b">GND  (black)</text>
+<text x="286" y="354.5" text-anchor="end" font-size="13" font-weight="700" fill="#16181b">socket 1  GND  (black)</text>
 <rect x="690" y="100" width="250" height="300" rx="8" fill="#f4f5f7" stroke="#9aa1aa" stroke-width="1.5"/>
 <text x="815.0" y="122" text-anchor="middle" font-size="14" font-weight="700" fill="#16181b">TDC 4100 rear service header</text>
 <text x="815.0" y="140" text-anchor="middle" font-size="11.5" font-weight="400" fill="#5b626c">odd pins = top row</text>
@@ -31,19 +31,19 @@
 <path d="M520 190 L684 190" fill="none" stroke="#1f5fd6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
 <path d="M520 230 L520 190" fill="none" stroke="#1f5fd6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
 <circle cx="520" cy="190" r="4" fill="#1f5fd6"/>
-<path d="M306 150 L387.0 150 L391.3333333333333 142 L400.0 158 L408.6666666666667 142 L417.3333333333333 158 L426.0 142 L434.6666666666667 158 L439.0 150 L520 150" fill="none" stroke="#d61f1a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<text x="413.0" y="136" text-anchor="middle" font-size="12" font-weight="700" fill="#d61f1a">4.7 kΩ pull-up</text>
-<path d="M520 150 L520 190" fill="none" stroke="#d61f1a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M306 164 L387.0 164 L391.3333333333333 156 L400.0 172 L408.6666666666667 156 L417.3333333333333 172 L426.0 156 L434.6666666666667 172 L439.0 164 L520 164" fill="none" stroke="#d61f1a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="413.0" y="150" text-anchor="middle" font-size="12" font-weight="700" fill="#d61f1a">4.7 kΩ pull-up</text>
+<path d="M520 164 L520 190" fill="none" stroke="#d61f1a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
 <text x="600" y="182" text-anchor="start" font-size="11" font-weight="400" fill="#1f5fd6">drive → PC</text>
 <path d="M306 290 L560 290 L560 270" fill="none" stroke="#00874b" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
 <path d="M560 270 L596.0 270 L600.3333333333334 262 L609.0 278 L617.6666666666666 262 L626.3333333333334 278 L635.0 262 L643.6666666666666 278 L648.0 270 L684 270" fill="none" stroke="#00874b" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
 <text x="622.0" y="256" text-anchor="middle" font-size="12" font-weight="700" fill="#00874b">1 kΩ (protection)</text>
 <text x="600" y="292" text-anchor="start" font-size="11" font-weight="400" fill="#00874b">PC → drive</text>
 <path d="M306 350 L684 350" fill="none" stroke="#16181b" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<text x="32" y="430" text-anchor="start" font-size="12.5" font-weight="400" fill="#16181b">Wire colours are the FTDI standard (TTL-232R): black GND, red VCC, orange TXD, yellow RXD; brown CTS and green</text>
-<text x="32" y="450" text-anchor="start" font-size="12.5" font-weight="400" fill="#5b626c">  RTS stay unconnected. Check the label on your cable.</text>
-<text x="32" y="470" text-anchor="start" font-size="12.5" font-weight="400" fill="#16181b">The drive's output (pin 1) can only pull low, so it needs the pull-up. Tie it to the cable's own VCC: 5 V on a 5 V</text>
-<text x="32" y="490" text-anchor="start" font-size="12.5" font-weight="400" fill="#5b626c">  cable, 3.3 V on a 3.3 V one (the drive reads 3.3 V as high, and the adapter never sees more than its own supply).</text>
+<text x="32" y="430" text-anchor="start" font-size="12.5" font-weight="400" fill="#16181b">DTECH 6-pin socket (FTDI standard colours, confirmed from the DTECH pinout): 1 GND black, 2 CTS brown, 3 VCC red,</text>
+<text x="32" y="450" text-anchor="start" font-size="12.5" font-weight="400" fill="#5b626c">  4 TXD orange, 5 RXD yellow, 6 RTS green. CTS and RTS stay unconnected.</text>
+<text x="32" y="470" text-anchor="start" font-size="12.5" font-weight="400" fill="#16181b">The drive's output (pin 1) can only pull low, so it needs the pull-up, tied to the cable's own VCC (+5 V on this</text>
+<text x="32" y="490" text-anchor="start" font-size="12.5" font-weight="400" fill="#5b626c">  cable). On a 3.3 V cable, the same wiring pulls up to 3.3 V, which the drive still reads as high.</text>
 <text x="32" y="510" text-anchor="start" font-size="12.5" font-weight="400" fill="#16181b">No diode clamp is needed (that is only for an RS-232 adapter's ±12 V). Nothing else is connected to VCC.</text>
 <text x="32" y="530" text-anchor="start" font-size="12.5" font-weight="400" fill="#16181b">Check: python3 tools/svcport.py /dev/ttyUSB0 unlock -v   →  00</text>
 </svg>
