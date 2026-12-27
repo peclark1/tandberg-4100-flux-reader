@@ -309,6 +309,11 @@ class Engine:
             if self.cart:
                 self.log("resuming the project with the cartridge in the drive (same format and track count - "
                          "make sure it is the same cartridge)")
+                # keep what the project learned from this tape (2026-12-27: a resumed project fell back to the
+                # 16,000-block / 44,600-count estimates, so track 1's block positions were ~3,800 counts off)
+                for f in ("blocks_per_track", "track_length", "counts_per_block"):
+                    setattr(cart, f, max(getattr(cart, f), getattr(self.cart, f)) if f != "counts_per_block"
+                            else (getattr(self.cart, f) if self.spacing_learned else getattr(cart, f)))
             self.cart = cart
             if hasattr(self.b, "track_base"):          # the real drive numbers blocks across tracks
                 self.b.track_base.update(self.track_base)
