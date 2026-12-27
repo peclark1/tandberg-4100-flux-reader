@@ -43,8 +43,10 @@ def retry_block(t: np.ndarray, b, fmt: F.Fmt, dec, cell: float) -> None:
     multi-pass repair in assemble.py."""
     c = b.cell_ticks or cell
     dur = fmt.payload_bits * c
-    i0 = int(np.searchsorted(t, b.start_tick - 600 * c))
-    i1 = int(np.searchsorted(t, b.start_tick + dur + 600 * c))
+    # integer keys: a float key makes numpy convert the whole chunk (~8M ticks) to float64 on every call,
+    # which made retries of a damaged track take minutes (2026-12-27)
+    i0 = int(np.searchsorted(t, np.int64(b.start_tick - 600 * c)))
+    i1 = int(np.searchsorted(t, np.int64(b.start_tick + dur + 600 * c)))
     w = t[i0:i1]
     if len(w) < 1000:
         return
