@@ -386,10 +386,12 @@ class MainWindow(QMainWindow):
                           "reversing on a bad spot.", self.reread_btn, self.reread_lbl)
 
     def page_export(self):
-        self.export_btn = self._action("Write report", lambda: self.run_action("export"))
+        self.export_btn = self._action("Write tape image and report", lambda: self.run_action("export"))
         self.export_lbl = label("", "body", wrap=True, rich=True)
-        return self._page("Writes the recovery report into the project folder. Writing the .tap image from the "
-                          "real captures uses the qicflux decoder.", self.export_btn, self.export_lbl)
+        return self._page("Decodes every stored capture again (the tape does not move), merges all reads of each "
+                          "block and writes a SIMH .tap image, one file per tape file, and a report of the blocks "
+                          "still bad, into the project's export folder. The first run takes a few minutes; later "
+                          "runs reuse what was decoded.", self.export_btn, self.export_lbl)
 
     # ------------------------------------------------------------------ wizard state
     def done(self, i):
@@ -575,8 +577,14 @@ class MainWindow(QMainWindow):
                 f"{b.get('recovered', 0):,} blocks recovered; <b>{b.get('bad', 0):,}</b> still bad.")
         elif ok and cmd == "export":
             self.exported = True
-            self.export_lbl.setText(f"<span style='color:{T.OK_FG}'>✓</span> Report written: "
-                                    f"<code>{html.escape(res['report'])}</code>")
+            txt = f"<span style='color:{T.OK_FG}'>✓</span> Report written: <code>{html.escape(res['report'])}</code>"
+            if res.get("tap"):
+                bad = "".join(f"<br>&nbsp;&nbsp;tape block {x:,} ({html.escape(w)}, {html.escape(f)})"
+                              for x, w, f in (res.get("bad_blocks") or [])[:20])
+                txt += (f"<br><span style='color:{T.OK_FG}'>✓</span> Tape image: <code>{html.escape(res['tap'])}"
+                        f"</code><br>{res['blocks']:,} blocks in {res['files']} tape files; "
+                        f"<b>{res['bad']}</b> still bad" + (":" + bad if bad else "."))
+            self.export_lbl.setText(txt)
         if "blocks" in res:
             self.update_summary(res)
         self.conn.call("status", callback=self.on_status)

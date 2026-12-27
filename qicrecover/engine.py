@@ -1008,7 +1008,17 @@ class Engine:
         with open(rep, "w") as f:
             f.write(json.dumps(s, indent=1))
         self.log(f"report written: {rep}")
-        return {"report": rep, "summary": s}
+        out = {"report": rep, "summary": s}
+        if getattr(self.b, "track_base", None) is not None:      # real drive: build the tape image too
+            from .export import export_project
+            self._activity("export", "Writing the tape image", "Decoding the stored captures - the tape does not "
+                           "move. Passes decoded before are reused.")
+            res = export_project(self.dir, log_fn=lambda m: (self.log(m),
+                                                             self.emit({"event": "detail", "text": m})))
+            out.update(res)
+            self._activity("done", "Tape image written",
+                           f"{res['blocks']:,} blocks, {res['bad']} bad - {res['tap']}")
+        return out
 
     # ------------------------------------------------------------------ the one place the tape moves
     def _pass(self, kind, track, direction, start, end, reason, region: Optional[Region] = None, offset=0):
