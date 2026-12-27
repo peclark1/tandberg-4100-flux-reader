@@ -22,6 +22,8 @@ import pickle
 import sqlite3
 import sys
 
+import numpy as np
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from qicflux import formats as F  # noqa: E402
 from qicflux.assemble import infer_bad_addresses, merge, logical_150  # noqa: E402
@@ -83,6 +85,24 @@ def main():
         bl = [b for b in bl if 0 <= b.addr < MAX_ADDR]
         for b in bl:
             b.notes.append(f"pass {pid} track {track}")
+        # A CRC-16 passes on random junk once in 65,536 tries, so a "good" block can still carry a wild number
+        # (2026-12-27: tape block 976,373 on track 1 turned 49,000 blocks into a 500 MB image). Good blocks must
+        # name this pass's track in their header (B0) - unless most of them don't (then B0 is not a track number
+        # on this tape) - and lie inside the pass's dense range of good numbers.
+        ok = [b for b in bl if b.crc_ok]
+        if ok and sum(b.track == track for b in ok) * 2 >= len(ok):
+            stray = [b for b in ok if b.track != track]
+            bl = [b for b in bl if not (b.crc_ok and b.track != track)]
+            if stray:
+                log(f"pass {pid}: {len(stray)} good block(s) naming another track left out")
+        nums = np.sort([b.addr for b in bl if b.crc_ok])
+        if len(nums) > 100:
+            lo_ok, hi_ok = nums[int(len(nums) * 0.001)] - 64, nums[int(len(nums) * 0.999)] + 64
+            wild = [b for b in bl if b.crc_ok and not lo_ok <= b.addr <= hi_ok]
+            if wild:
+                log(f"pass {pid}: {len(wild)} good block(s) with numbers far outside the track left out: "
+                    f"{sorted(b.addr for b in wild)[:5]}")
+            bl = [b for b in bl if not (b.crc_ok and not lo_ok <= b.addr <= hi_ok)]
         infer_bad_addresses(bl)
         good = [b.addr for b in bl if b.crc_ok]
         if good:
