@@ -206,8 +206,10 @@ measured.
    speed index (`$2880` = `$205E`) **and** the read channel for the format, and makes the drive identify the
    cartridge. Without it the tape runs at the wrong speed or the read channel is set for another format and
    nothing decodes ([SERVICE_PORT.md › Speed index matters](SERVICE_PORT.md#speed-index-matters-2026-12-11)).
-   Check after priming: `$2880 == $205E` (5 on QIC-120), `$3713` = last track index (14 → QIC-120, 15 tracks;
-   17 → QIC-150).
+   Check after priming: `$2880 == $205E` (5 or 6 on QIC-120, depending on the cartridge), `$3713` = last track
+   index (14 → QIC-120, 15 tracks; 17 → QIC-150). If the one-block read fails (with read retries at 1 it did on
+   a cartridge whose speed index differed from the previous one's) `$2880` keeps the old value: write `$205E`
+   into it (`svcport.py speed fix --yes`); an 8 s pass then decoded normally.
 2. **Unlock the service port**: send `8E 55 00 AA FF 5F A0 93 6C` → reply `00`. It stays unlocked until reset.
    Protocol summary below; full table in [SERVICE_PORT.md](SERVICE_PORT.md).
 3. **Position the head** (tape stopped): `$D7` register call of `$7A59` with A = offset (0 = centre), then of
@@ -266,7 +268,7 @@ direction change).
 | Head offset unit (`$3714`) | 38/16 = **2.375 stepper steps** per firmware unit |
 | Track centres (steps) | 0:1733 1:1689 2:2058 3:2014 4:1652 5:1607 6:1977 7:1933 8:1814 9:1770 10:1896 11:1851 12:2139 13:2095 14:1570 |
 | Usable head-offset window | ±8 units on a tape with blank neighbour tracks; use **±4** (the firmware's own retry range) on full tapes |
-| Prime state | `$2880` = `$205E` = 5 |
+| Prime state | `$2880` = `$205E`: 5 on the QIC-120 scratch cartridge; **6 on another QIC-120 cartridge** (bit cell 693 ns, tape ~20 % faster; 2026-12-27) |
 
 RAM map used: `$0066` current track · `$2009` stepper now · `$36FF` stepper target · `$3711` head offset
 (1/16 step) · `$3713` last track · `$3714` offset unit · `$3719` track-centre table · `$3563` position ·
