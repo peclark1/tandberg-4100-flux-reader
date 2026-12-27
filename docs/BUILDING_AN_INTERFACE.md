@@ -194,7 +194,8 @@ The analyzer's ground clip joins the drive's ground to the PC's through the USB 
 2026-12-14 the analyzer stopped by itself (sigrok-cli exit 0, `SR_DF_END`, no USB error) in about 3 of 15
 long passes, **only ever while the tape was moving**, and never in 12 minutes of capture with the tape still.
 Power the drive and PC from the same strip, add a chassis-to-chassis ground wire, keep probe leads short and
-grounded right at the header. Software should still expect dropouts (see below). Since 2026-12-27 the PC chassis
+grounded right at the header. Put the analyzer on its own rear USB port, not sharing a connector with the
+serial adapter (see the read recipe, step 4). Software should still expect dropouts (see below). Since 2026-12-27 the PC chassis
 is bonded to the tape drive's external enclosure; whether that ends the dropouts during motion is still to be
 measured.
 
@@ -217,10 +218,12 @@ measured.
    - **16 MHz**: 24 MHz overflows while the motor runs.
    - **Keep sigrok-cli's stdin open** (a pipe you never write to). With stdin = `/dev/null` it exits at once
      with status 0 and no data.
-   - **Start it with the service port closed.** With the DTECH FT232RL cable open at that moment, the capture
-     stopped by itself ~1.5 s later, every time (2026-12-27, `tools/sigrok_launch_test.py`); started with the
-     port closed it ran, and opening the port 3 s into a running capture was harmless. The app and
-     `service_motion_capture.sh` close the port, start the analyzer, wait for 3 s of samples, then reopen it
+   - **Give the analyzer and the serial adapter separate USB ports**, the analyzer on a rear port directly on
+     the motherboard. With both on one motherboard connector (a 2-port bank on the case), opening the DTECH's
+     serial port as a capture started made the capture stop by itself ~1.5 s later, every time; on separate
+     rear ports it ran, port open or not (2026-12-27, `tools/sigrok_launch_test.py`). Shared +5 V / ground
+     wiring at the connector is the likely path. As a safety margin the app and `service_motion_capture.sh`
+     still close the port, start the analyzer, wait for 3 s of samples, then reopen it
      (`svcport.Port.release()` / `reclaim()`; the drive stays unlocked).
    - Binary output is one byte per sample, so the file size gives the sample count (16 MB/s; a whole track
      is ~1.3 GB).

@@ -66,10 +66,10 @@ class Port:
         self.s.reset_input_buffer()
 
     def release(self):
-        """Close the serial port for a moment. 2026-12-27: with the DTECH FT232RL cable open, an FX2 analyzer
-        capture started at that moment stopped by itself within ~1.5 s, every time; started with the port
-        closed it ran fine, and reopening the port once the capture streams is harmless. So: release() before
-        starting sigrok-cli, reclaim() once data flows."""
+        """Close the serial port for a moment. 2026-12-27: with the DTECH FT232RL cable and the FX2 analyzer on
+        the same motherboard USB connector, a capture started while the serial port was open stopped by itself
+        within ~1.5 s, every time. Moving both to separate rear ports fixed it; this stays as a margin:
+        release() before starting sigrok-cli, reclaim() once data flows."""
         self.s.close()
 
     def reclaim(self):
