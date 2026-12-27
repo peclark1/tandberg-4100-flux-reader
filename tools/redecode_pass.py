@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Decode a project's pass again from its capture file and replace that pass's readings (the app must be closed).
+
+For decoder or filter fixes after the fact - 2026-12-27: blocks numbered 16,000 and up were dropped by the real
+drive's old filter, so track 0 of a longer cartridge lost its last stretch. The flux was in the capture all
+along; this recovers it without moving the tape. Counter values are kept for blocks that were already there.
+
+    python3 tools/redecode_pass.py PROJECT                 # list the passes and their captures
+    python3 tools/redecode_pass.py PROJECT PASS_ID [...]   # decode those passes again
+    ... --mark-surveyed TRACK    also record TRACK as surveyed and clear a slip stop raised by that pass's own
+                                 check (2026-12-27: a false stop at the end of track 0 would otherwise make
+                                 Retry read the whole track again)
+"""
+import json
+import math
+import os
+import sqlite3
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from qicrecover.drive import Cartridge  # noqa: E402
+from qicrecover.real import MAX_ADDR  # noqa: E402
+
+RATE = 16e6
+
+
+def main():
+    args = sys.argv[1:]
+    mark = None
+    if "--mark-surveyed" in args:
+        i = args.index("--mark-surveyed")
+        mark = int(args[i + 1])
+        del args[i:i + 2]
+    sys.argv = [sys.argv[0]] + args
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    proj = sys.argv[1]
+    meta = json.load(open(os.path.join(proj, "project.json")))
+    cart = Cartridge(**meta["cartridge"])
+    db = sqlite3.connect(os.path.join(proj, "blocks.sqlite"))
+    passes = {r[0]: r for r in db.execute("select id, kind, track, direction, capture, note from passes order by id")}
+    if len(sys.argv) == 2 and mark is None:
+        for pid, kind, track, direction, cap, note in passes.values():
+            n, hi = db.execute("select count(*), max(addr) from readings where pass_id = ?", (pid,)).fetchone()
+            here = "capture present" if cap and os.path.exists(cap) else "no capture"
+            print(f"pass {pid:>3}  {kind:<9} track {track:>2} {direction:<8} {n:>6} readings, highest block "
+                  f"{hi}  ({here})  {note or ''}")
+        return
+    from qicflux import formats as F
+    from qicflux.fluxio import open_flux
+    from qicflux.pipeline import decode_capture
+    fmt = {"QIC-120": F.QIC120, "QIC-150": F.QIC150, "QIC-525": F.QIC525}[cart.format]
+    for pid in map(int, sys.argv[2:]):
+        _, kind, track, direction, cap, _ = passes[pid]
+        if not cap or not os.path.exists(cap):
+            print(f"pass {pid}: capture {cap} not found - skipped")
+            continue
+        old = {}
+        cols = [r[1] for r in db.execute("pragma table_info(readings)")]
+        ctr = "coalesce(counter, pos)" if "counter" in cols else "pos"
+        for addr, c in db.execute(f"select addr, {ctr} from readings where pass_id = ?", (pid,)):
+            if c is not None:
+                old.setdefault(addr, c)
+        n0 = db.execute("select count(*) from readings where pass_id = ?", (pid,)).fetchone()[0]
+        rev = direction != cart.direction(track)
+        print(f"pass {pid}: decoding {cap} ({'reverse' if rev else 'forward'}) ...", flush=True)
+        blocks = decode_capture(open_flux(cap, samplerate=RATE, channel=0, edges="rising"), fmt,
+                                capture=cap, reverse=rev, log=lambda *a: None)
+        blocks = [b for b in blocks if 0 <= b.addr < MAX_ADDR]
+        rows = []
+        for b in blocks:
+            bad = [i for i, m in enumerate(b.mask) if m] if not b.crc_ok else []
+            c = old.get(b.addr)
+            rows.append((pid, track, b.addr, c, int(b.crc_ok), json.dumps(bad or ([] if b.crc_ok else list(range(16)))),
+                         b.source, float(b.quality), int(b.violations), c))
+        with db:
+            db.execute("delete from readings where pass_id = ?", (pid,))
+            db.executemany("insert into readings(pass_id, track, addr, pos, ok, bad, source, quality, missing, "
+                           "counter) values(?,?,?,?,?,?,?,?,?,?)", rows)
+            res = json.dumps({"readings": len(rows), "ok": sum(r[4] for r in rows)})
+            db.execute("update passes set result = ? where id = ?", (res, pid))
+        good = [r[2] for r in rows if r[4]]
+        print(f"pass {pid}: {n0} readings before, {len(rows)} now ({len(good)} CRC-good, blocks "
+              f"{min(good) if good else '-'}..{max(good) if good else '-'})")
+    if mark is not None:
+        pj = os.path.join(proj, "project.json")
+        meta = json.load(open(pj))
+        meta["track_done"] = sorted(set(meta.get("track_done", [])) | {mark})
+        was = meta.get("slip_lock")
+        meta["slip_lock"] = None
+        json.dump(meta, open(pj, "w"), indent=1)
+        print(f"track {mark} recorded as surveyed" + (f"; slip stop cleared (was: {was})" if was else ""))
+    print("done - start the app on this project; it rebuilds the map from the readings")
+
+
+if __name__ == "__main__":
+    main()

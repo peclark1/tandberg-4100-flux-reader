@@ -39,6 +39,7 @@ OFFSET_LIMIT = 4           # firmware units; the drive's own retries use 0,0,-4,
 FORMATS = {14: "QIC-120", 17: "QIC-150"}   # last track index ($3713) after the drive identified the cartridge
 BOT_POS = -120.0           # engine coordinate of BOT
 STALL_S = 1.0              # counter unchanged this long while moving -> the drive stopped (BOT/EOT)
+MAX_ADDR = 1 << 20         # block number field: 20 bits
 TEAR_LIMIT = 60            # counts two back-to-back counter reads may differ (~590 counts/s at read speed)
 MAX_MOTION_S = 150.0       # no single motion runs longer (a whole track is ~70 s at read speed)
 SETTLE_S = 3.0             # seconds of capture before the serial port is reopened (see svcport.Port.release)
@@ -476,8 +477,9 @@ class RealDrive(DriveBackend):
                                 capture=capture, reverse=rev, log=lambda *a: None)
         cart = self.cartridge()
         track = self.track()
-        nmax = cart.blocks_per_track
-        blocks = [b for b in blocks if 0 <= b.addr < nmax]    # address unreadable: nothing to attach it to
+        # block numbers are 20-bit; blocks_per_track is only an estimate (2026-12-27: a cartridge with more than
+        # 16,000 blocks per track lost everything past block 15,999 to the old filter)
+        blocks = [b for b in blocks if 0 <= b.addr < MAX_ADDR]
         counter = self._block_counters(capture, blocks, rev)
         if counter is not None and self.capture_ref.get(capture) and not rev:
             # first pass from an end of the tape: reference the counter to the blocks themselves

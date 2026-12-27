@@ -52,6 +52,7 @@ class Settings:
     end_zone_counts: float = 600.0    # no turnarounds this close to BOT/EOT
     slip_limit_counts: float = 20.0   # drift of counter vs tape always tolerated
     slip_limit_frac: float = 0.02     # ...plus this fraction of the distance travelled in the pass
+    spacing_tolerance: float = 0.08   # block spacing may differ this much from nominal (tape from another drive)
     vary_head_offset: bool = True     # try small head offsets on later re-read attempts (if the drive can)
     jog_max_s: float = 2.0            # longest single manual jog
     align_blocks: int = 60            # good blocks measured per offset in an alignment sweep
@@ -93,6 +94,7 @@ class Engine:
         self.cart: Optional[Cartridge] = None
         self.drive_ready = False      # setup ran in THIS run of the engine (a resumed project needs it again)
         self.seen_at = {}             # (track, addr) -> counter where the survey saw the block (good reads)
+        self.spacing_learned = False  # counts_per_block taken from this cartridge's first surveyed track
         self.state = "new"
         self.action = None
         self.stop_flag = threading.Event()
@@ -143,7 +145,7 @@ class Engine:
                 "settings": asdict(self.s), "track_done": sorted(self.track_done),
                 "track_blank": sorted(self.track_blank), "plan": self.plan,
                 "slip_lock": self.slip_lock, "interrupted": self.interrupted,
-                "alignment": self.alignment,
+                "alignment": self.alignment, "spacing_learned": self.spacing_learned,
                 "regions": [asdict(r) for r in self.regions]}
         with open(os.path.join(self.dir, "project.json"), "w") as f:
             json.dump(meta, f, indent=1)
@@ -162,10 +164,15 @@ class Engine:
         self.slip_lock = meta.get("slip_lock")
         self.interrupted = meta.get("interrupted")
         self.alignment = meta.get("alignment", {})
+        self.spacing_learned = meta.get("spacing_learned", False)
         self.regions = [Region(**r) for r in meta.get("regions", [])]
         for (track, addr, ok, bad, src) in self.db.execute("select track, addr, ok, bad, source from readings"):
             self._merge(track, addr, bool(ok), json.loads(bad), src)
         self.pass_count = self.db.execute("select count(*) from passes").fetchone()[0]
+        if self.cart:
+            self._learn_size()
+            for t in sorted(self.track_done):          # missing-block marks live only in memory: redo them
+                self._mark_missing(t)
         if self.cart and any([self._drop_doubtful(t) for t in sorted(self.track_done)]):
             if self.regions:
                 self.build_map()
@@ -348,6 +355,9 @@ class Engine:
                     self._pass("position", t, back, None, None, reason=f"wind to the start of track {t}")
                 self.ctx = {"kind": "survey"}
                 n = self._pass("survey", t, d, start=None, end=None, reason=f"survey track {t}")
+                at_eot = (self.b.position() if d == FORWARD and getattr(self.b, "end_side", None) == "EOT"
+                          else None)
+                self._learn_size(at_eot)
                 self._mark_missing(t)
                 self._drop_doubtful(t)
                 self.track_done.add(t)
@@ -426,6 +436,25 @@ class Engine:
                      f"{', '.join(map(str, drop))} outside the track's good blocks {lo}..{hi}, seen once, no "
                      "damaged neighbours (most likely not a real block)", "warn")
         return drop
+
+    def _learn_size(self, ended_at_eot=None):
+        """blocks_per_track and track_length start as estimates. Grow them to what the tape shows: the highest
+        good block number seen, and where the drive itself stopped at EOT on a forward track (2026-12-27: a
+        QIC-120 cartridge with over 16,000 blocks per track and EOT at ~48,200 counts, vs 44,600 estimated)."""
+        c = self.cart
+        changed = []
+        with self.blocks_lock:
+            top = max((a for (t, a), b in self.blocks.items() if b["state"] in (GOOD, RECOVERED)), default=-1)
+        if top + 1 > c.blocks_per_track:
+            c.blocks_per_track = top + 1
+            changed.append(f"{top + 1} blocks per track")
+        if ended_at_eot and ended_at_eot > c.track_length:
+            c.track_length = int(round(ended_at_eot))
+            changed.append(f"track length {c.track_length} counts")
+        if changed:
+            self.log("cartridge size from the tape itself: " + ", ".join(changed))
+            self._save()
+        return changed
 
     def build_map(self):
         """Group bad blocks into regions per track."""
@@ -1074,9 +1103,27 @@ class Engine:
         res = [c - ref(a) for a, c in pts]
         k = max(3, min(10, len(res) // 5))
         med = lambda v: sorted(v)[len(v) // 2]
-        drift = abs(med(res[-k:]) - med(res[:k]))
         span = abs(pts[-1][1] - pts[0][1])
         limit = self.s.slip_limit_counts + self.s.slip_limit_frac * span
+        drift = abs(med(res[-k:]) - med(res[:k]))
+        if basis == "the nominal layout" and drift > limit and not self.spacing_learned:
+            # The nominal spacing is the scratch tape's. A tape written by another drive can be spaced a few
+            # percent differently all along (2026-12-27: +2.7 % over a whole track) - a property of the whole
+            # cartridge, the same on every track, where slip comes and goes. So the first track's spacing
+            # (within spacing_tolerance) becomes this cartridge's; later passes are held to it.
+            x0, x1 = med([ref(a) for a, _ in pts[:k]]), med([ref(a) for a, _ in pts[-k:]])
+            y0, y1 = med([c for _, c in pts[:k]]), med([c for _, c in pts[-k:]])
+            scale = (y1 - y0) / (x1 - x0) if x1 != x0 else 1.0
+            if abs(scale - 1) <= self.s.spacing_tolerance:
+                old_cpb = self.cart.counts_per_block
+                self.cart.counts_per_block = round(old_cpb * scale, 4)
+                self.spacing_learned = True
+                self.log(f"track {track}: blocks are spaced {scale * 100 - 100:+.1f} % from the nominal layout "
+                         f"(tape written by another drive?): this cartridge's spacing is now "
+                         f"{self.cart.counts_per_block} counts per block (was {old_cpb}); later passes are "
+                         "checked against it", "warn")
+                self._save()
+                return
         if drift > limit:
             self.log(f"tape slip suspected: counter drifted {drift:.0f} counts against the blocks ({basis}) over "
                      f"{span:.0f} counts of tape (limit {limit:.0f})", "error")

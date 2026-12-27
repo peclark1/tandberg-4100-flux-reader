@@ -257,3 +257,33 @@ def test_reload_drops_a_phantom_from_an_older_project():
                 settings=Settings(min_rest_s=2, reverse_rest_s=3))
     assert not any(ph in r.addrs for r in e2.regions)              # map rebuilt without it
     assert e2.plan == []                                            # plan to be made again
+
+
+def test_first_track_spacing_is_learned_then_slip_still_caught():
+    """2026-12-27: a QIC-120 cartridge from another drive, blocks spaced +2.7 % all along track 0."""
+    from qicrecover.drive import Reading
+    d, e = make()
+    e.setup(True)
+    e.seen_at.clear()
+    cpb0 = e.cart.counts_per_block
+
+    def pass_(track, scale, creep=0.0, n=4000):
+        return [Reading(track=track, addr=a, position=0, ok=True, bad_bytes=[], source="flux", quality=30.0,
+                        counter=e.cart.lead_in + a * cpb0 * scale + creep * a * cpb0) for a in range(1, n)]
+    e._slip_check(pass_(0, 1.027), 0)                       # first track: learned, not slip
+    assert e.spacing_learned and abs(e.cart.counts_per_block / cpb0 - 1.027) < 0.002
+    e._slip_check(pass_(2, 1.027), 2)                       # same spacing on a later track: fine
+    with pytest.raises(Interlock):                          # counter creeping 5 % more: slip
+        e._slip_check(pass_(2, 1.027, creep=0.05), 2)
+    e2 = Engine(SimDrive(blocks_per_track=1500, speedup=1e6, analyzer_dropout=0), e.dir,
+                settings=Settings(min_rest_s=2, reverse_rest_s=3))
+    assert e2.spacing_learned and e2.cart.counts_per_block == e.cart.counts_per_block   # kept in the project
+
+
+def test_cartridge_size_grows_to_what_the_tape_shows():
+    d, e = make()
+    e.setup(True)
+    n0 = e.cart.blocks_per_track
+    e._merge(0, n0 + 500, True, [], "flux")
+    assert e._learn_size(ended_at_eot=e.cart.track_length + 3600)
+    assert e.cart.blocks_per_track == n0 + 501
