@@ -126,8 +126,9 @@ def main():
     st = write_tap(tap, items, mark_bad=True)
     log(f"wrote {tap}: {st}")
 
-    # one plain file per tape file, for a quick look with file/hexdump
-    n, cur = 0, bytearray()
+    # one plain file per tape file, for a quick look with file/hexdump; IBM standard labels (EBCDIC VOL1, HDR1,
+    # EOF1 ...) are decoded so the report can say which saved object each bad block belongs to
+    n, cur, first, files = 0, bytearray(), lo, []
     for it in items:
         if it.kind == "record":
             cur += it.data
@@ -136,9 +137,24 @@ def main():
                 fn = os.path.join(out, f"file{n:03d}.bin")
                 with open(fn, "wb") as f:
                     f.write(cur)
-                log(f"{os.path.basename(fn)}: {len(cur):,} bytes")
+                end = it.addrs[0] - 1 if it.kind == "tapemark" and it.addrs else hi
+                labels = [cur[i:i + 80].decode("cp037", "replace") for i in range(0, min(len(cur), 1024), 80)
+                          if cur[i:i + 3].decode("cp037", "replace") in ("VOL", "HDR", "EOF", "EOV", "UHL", "UTL")]
+                files.append((n, first, end, len(cur), labels))
+                log(f"{os.path.basename(fn)}: {len(cur):,} bytes" +
+                    (f"  {labels[0][:4]} {labels[0][4:21].strip()}" if labels else ""))
                 n += 1
             cur = bytearray()
+            if it.kind == "tapemark" and it.addrs:
+                first = it.addrs[0] + 1
+
+    def file_of(x):
+        for i, (k, a0, a1, size, labels) in enumerate(files):
+            if a0 is not None and a0 <= x <= a1:
+                name = next((lb[4:21].strip() for f2 in reversed(files[:i]) for lb in f2[4]
+                             if lb.startswith("HDR1")), "")
+                return f"file{k:03d}" + (f", object {name}" if name else "")
+        return "?"
 
     base = {int(k): v for k, v in (meta.get("track_base") or {}).items()}
 
@@ -151,7 +167,11 @@ def main():
         f.write(f"passes used: {used}\n")
         f.write(f"bad or missing tape blocks ({len(bad)}):\n")
         for x in bad:
-            f.write(f"  {x}  ({where(x)}) - {'missing' if x not in by else 'CRC bad'}\n")
+            f.write(f"  {x}  ({where(x)}, {file_of(x)}) - {'missing' if x not in by else 'CRC bad'}\n")
+        f.write("\nlabels:\n")
+        for k, a0, a1, size, labels in files:
+            for lb in labels:
+                f.write(f"  file{k:03d}: {lb.rstrip()}\n")
     log(f"report: {os.path.join(out, 'report.txt')}")
 
 
