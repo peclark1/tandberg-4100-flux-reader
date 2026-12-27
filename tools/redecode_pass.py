@@ -166,6 +166,8 @@ def main():
         meta["track_done"] = sorted(set(meta.get("track_done", [])) | {mark})
         was = meta.get("slip_lock")
         meta["slip_lock"] = None
+        if meta.get("interrupted") == "survey":   # else the app keeps offering Retry for a finished survey
+            meta["interrupted"] = None
         json.dump(meta, open(pj, "w"), indent=1)
         print(f"track {mark} recorded as surveyed" + (f"; slip stop cleared (was: {was})" if was else ""))
     print("done - start the app on this project; it rebuilds the map from the readings")
