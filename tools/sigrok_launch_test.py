@@ -4,10 +4,14 @@
 2026-12-27: sigrok-cli run from a terminal streamed 10 s fine, but started by qicrecover/real.py it ended
 within milliseconds (exit 0, SR_DF_END). This starts it several ways, 5 s each, and reports how much it got.
 
-    python3 tools/sigrok_launch_test.py
+    python3 tools/sigrok_launch_test.py [SERIAL_PORT]
+
+With SERIAL_PORT (e.g. /dev/ttyUSB0) it also runs the app's order: service port opened and unlocked first,
+then the capture started - once with the port left open (as the app does) and once closed again before.
 """
 import os
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -52,8 +56,24 @@ def run(name, loglevel, new_session, stdout_null, stderr_file, stdin="pipe"):
     time.sleep(1)
 
 
+def with_port(name, port, keep_open):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import svcport
+    p = svcport.Port(port, 19200, 0.5, False)
+    r = p.unlock()
+    if not keep_open:
+        p.s.close()
+    run(f"{name} (unlock reply {r.hex()})", True, True, True, True)
+    if keep_open:
+        p.s.close()
+
+
 def main():
     print(f"each run {SECS} s at 16 MHz; a full run is about {16 * SECS} MB\n")
+    if len(sys.argv) > 1:
+        with_port("port open + unlocked, left open, then capture", sys.argv[1], True)
+        with_port("port open + unlocked, closed, then capture", sys.argv[1], False)
+        with_port("port open + unlocked, left open, then capture", sys.argv[1], True)
     run("plain (like the terminal)", False, False, False, False)
     run("+ new session (start_new_session)", False, True, False, False)
     run("+ stdout to /dev/null", False, False, True, False)
