@@ -187,3 +187,30 @@ def test_resumes_are_limited():
     assert e.interrupted == "survey"
     import os
     assert open(os.path.join(e.dir, "motion.log")).read().count("resumed after capture dropout") == 3
+
+
+def test_slip_check_uses_where_the_survey_saw_the_blocks():
+    """2026-12-27: a short re-read pass across rewritten blocks (every later block ~44 counts further on than
+    the nominal layout) tripped the slip check on the real drive."""
+    from qicrecover.drive import Reading
+    d, e = make()
+    e.setup(True)
+    track, step = 0, 2.68
+    real = {a: e.cart.block_position(track, a) + (44 if a >= 250 else 0) for a in range(200, 300)}
+
+    def pass_(offset=0.0, drift=0.0, odd_last=False):
+        rds = [Reading(track=track, addr=a, position=real[a], ok=True, bad_bytes=[], source="flux", quality=30.0,
+                       counter=real[a] + offset + drift * (a - 200) / 100) for a in range(200, 300)]
+        if odd_last:
+            rds[-1] = Reading(track=track, addr=299, position=0, ok=True, bad_bytes=[], source="flux", quality=30.0,
+                              counter=real[299] + offset + 200)
+        return rds
+
+    e.seen_at.clear()
+    with pytest.raises(Interlock):                 # nominal layout only: the rewrite looks like slip
+        e._slip_check(pass_(), track)
+    e.seen_at.update({(track, a): v for a, v in real.items()})   # where the survey saw the blocks
+    e._slip_check(pass_(offset=-15), track)        # re-read: same layout, different zero -> fine
+    e._slip_check(pass_(odd_last=True), track)     # one odd reading at the end -> fine
+    with pytest.raises(Interlock):                 # real slip: 60 counts over the pass -> caught
+        e._slip_check(pass_(drift=60), track)

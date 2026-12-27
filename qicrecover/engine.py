@@ -92,6 +92,7 @@ class Engine:
         self.s = settings or Settings()
         self.cart: Optional[Cartridge] = None
         self.drive_ready = False      # setup ran in THIS run of the engine (a resumed project needs it again)
+        self.seen_at = {}             # (track, addr) -> counter where the survey saw the block (good reads)
         self.state = "new"
         self.action = None
         self.stop_flag = threading.Event()
@@ -132,6 +133,8 @@ class Engine:
         if "quality" not in rcols:
             c.execute("alter table readings add column quality real default -1")
             c.execute("alter table readings add column missing int default 0")
+        if "counter" not in rcols:
+            c.execute("alter table readings add column counter real")
         c.execute("create index if not exists readings_block on readings(track, addr)")
         c.commit()
 
@@ -163,6 +166,12 @@ class Engine:
         for (track, addr, ok, bad, src) in self.db.execute("select track, addr, ok, bad, source from readings"):
             self._merge(track, addr, bool(ok), json.loads(bad), src)
         self.pass_count = self.db.execute("select count(*) from passes").fetchone()[0]
+        # projects from before the counter column: on the real drive a reading's pos is its counter value
+        for (track, addr, ctr) in self.db.execute(
+                "select r.track, r.addr, coalesce(r.counter, r.pos) from readings r join passes p "
+                "on r.pass_id = p.id where p.kind = 'survey' and r.ok = 1 "
+                "and coalesce(r.counter, r.pos) is not null order by r.rowid"):
+            self.seen_at.setdefault((track, addr), ctr)
 
     # ------------------------------------------------------------------ events / logging
     def log(self, msg, level="info"):
@@ -962,9 +971,11 @@ class Engine:
                                 (pid, kind, track, direction, p0, p1, t0, self.b.now(), cap,
                                  json.dumps({"readings": len(rds), "ok": sum(r.ok for r in rds)}), reason, offset))
                 self.db.executemany("insert into readings(pass_id, track, addr, pos, ok, bad, source, quality, "
-                                    "missing) values(?,?,?,?,?,?,?,?,?)",
+                                    "missing, counter) values(?,?,?,?,?,?,?,?,?,?)",
                                     [(pid, r.track, r.addr, r.position, int(r.ok), json.dumps(r.bad_bytes),
-                                      r.source, float(r.quality), int(r.missing_pulses)) for r in rds])
+                                      r.source, float(r.quality), int(r.missing_pulses),
+                                      None if math.isnan(getattr(r, "counter", float("nan")))
+                                      else float(r.counter)) for r in rds])
                 self.db.commit()
             if region is not None:
                 region.passes += 1
@@ -980,6 +991,11 @@ class Engine:
                      + (f", median timing quality {q_med:.0f}" if q_med is not None else "") + f"; ended: {ended}")
             self.last_readings = rds
             self._slip_check(rds, track)
+            if kind == "survey":            # where each block really is: the reference for later slip checks
+                for r in rds:
+                    c = getattr(r, "counter", float("nan"))
+                    if r.ok and not math.isnan(c):
+                        self.seen_at.setdefault((r.track, r.addr), c)
             self._save()
             return len(rds), died
 
@@ -1005,16 +1021,29 @@ class Engine:
         self.emit({"event": "rest", "seconds_left": 0})
 
     def _slip_check(self, rds, track):
-        pts = [(r.addr, getattr(r, "counter", float("nan"))) for r in rds]
+        """Tape slip shows as the counter drifting against the blocks passing the head. The reference for each
+        block is where the survey saw it (seen_at), else the nominal layout. Nominal positions are off after
+        rewritten blocks - a block that failed read-after-write is written again further on, shifting every
+        later block - so a short re-read pass across such a spot looked like 44 counts of slip on the real
+        drive (2026-12-27). Only CRC-good readings count (their block numbers are checked), and each end of
+        the pass is the median of several blocks, so one odd reading cannot trip it."""
+        pts = [(r.addr, getattr(r, "counter", float("nan"))) for r in rds if r.ok]
         pts = [(a, c) for a, c in pts if not math.isnan(c)]
         if len(pts) < 20:
             return
-        res = [c - self.cart.block_position(track, a) for a, c in pts]
-        drift = abs(res[-1] - res[0])
-        span = abs(self.cart.block_position(track, pts[-1][0]) - self.cart.block_position(track, pts[0][0]))
+        seen = [(a, c) for a, c in pts if (track, a) in self.seen_at]
+        if len(seen) >= 20:
+            pts, ref, basis = seen, (lambda a: self.seen_at[(track, a)]), "where the survey saw them"
+        else:
+            ref, basis = (lambda a: self.cart.block_position(track, a)), "the nominal layout"
+        res = [c - ref(a) for a, c in pts]
+        k = max(3, min(10, len(res) // 5))
+        med = lambda v: sorted(v)[len(v) // 2]
+        drift = abs(med(res[-k:]) - med(res[:k]))
+        span = abs(pts[-1][1] - pts[0][1])
         limit = self.s.slip_limit_counts + self.s.slip_limit_frac * span
         if drift > limit:
-            self.log(f"tape slip suspected: counter drifted {drift:.0f} counts against the blocks over "
+            self.log(f"tape slip suspected: counter drifted {drift:.0f} counts against the blocks ({basis}) over "
                      f"{span:.0f} counts of tape (limit {limit:.0f})", "error")
             raise Interlock(f"tape slip suspected: counter drifted {drift:.0f} counts over {span:.0f} counts of "
                             "tape")
