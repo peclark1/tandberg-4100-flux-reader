@@ -14,6 +14,8 @@ along; this recovers it without moving the tape. Counter values are kept for blo
     ... --relearn-spacing PASS_ID  set the cartridge's counts per block from that survey pass's own blocks
                                  (2026-12-27: a resumed Setup put back the nominal spacing, so track 1 raised a
                                  false slip stop of 2.75%)
+    ... --end-of-data TRACK      record every track after TRACK as blank (the recording ends on TRACK), so the
+                                 survey is complete without passes over empty tape
     ... --mark-surveyed TRACK    also record TRACK as surveyed and clear a slip stop raised by that pass's own
                                  check (2026-12-27: a false stop at the end of track 0 would otherwise make
                                  Retry read the whole track again)
@@ -52,7 +54,7 @@ def main():
         mark = int(args[i + 1])
         del args[i:i + 2]
     opt = {}
-    for flag in ("--headers", "--forget-track", "--relearn-spacing"):
+    for flag in ("--headers", "--forget-track", "--relearn-spacing", "--end-of-data"):
         if flag in args:
             i = args.index(flag)
             opt[flag] = int(args[i + 1])
@@ -155,6 +157,11 @@ def main():
     meta["track_base"] = {str(k): v for k, v in base.items()}
     meta["track_top"] = {str(k): v for k, v in top.items()}
     json.dump(meta, open(pj, "w"), indent=1)
+    if "--end-of-data" in opt:
+        e = opt["--end-of-data"]
+        meta["track_blank"] = sorted(set(meta.get("track_blank", [])) | set(range(e + 1, cart.tracks)))
+        json.dump(meta, open(pj, "w"), indent=1)
+        print(f"tracks {e + 1}..{cart.tracks - 1} recorded as blank (end of the recording on track {e})")
     if mark is not None:
         meta["track_done"] = sorted(set(meta.get("track_done", [])) | {mark})
         was = meta.get("slip_lock")
