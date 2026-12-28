@@ -81,12 +81,15 @@ def main():
         nums = sorted(a for (a,) in db.execute("select addr from readings where track = ? and ok = 1", (t,)))
         if len(nums) < 100:
             sys.exit(f"track {t}: too few good readings to re-anchor")
-        lowest = old_b + nums[len(nums) // 1000]       # the dense start, not a lone stray block
+        # the dense start: the first number followed by 20 more within 40 (a lone stray block is skipped, and no
+        # genuine block is)
+        i0 = next((i for i in range(len(nums) - 20) if nums[i + 20] - nums[i] <= 40), 0)
+        lowest = old_b + nums[i0]
         prev = tt[str(t - 1)]
         if abs((lowest - 1) - prev) > 64:
             sys.exit(f"track {t}: its blocks start at tape block {lowest}, not just after track {t - 1}'s last "
                      f"({prev}) - not re-anchored; paste this to Claude")
-        new_b = lowest - 1
+        new_b = min(lowest - 1, prev)          # a track starts right after the previous one (repeats excepted)
         d = old_b - new_b                      # per-track number = tape number - base
         with db:
             n = db.execute("update readings set addr = addr + ? where track = ?", (d, t)).rowcount
