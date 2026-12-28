@@ -88,9 +88,22 @@ page 03h counters 0), MODE SENSE density code `0Fh` = **QIC-120** with 512-byte 
 before the read; whether it follows the recorded format (14) afterwards is to be checked - `RealDrive.cartridge`
 takes the format from it.
 
+## First capture: the SLR5 works as a capture drive (2026-12-28)
+
+Same analyzer wiring as the 4100 (D0 pin 5, D2 pin 7, 16 MHz). Idle: D2 (RCLK) ~1,177 k edges/s (4100: ~935 k);
+**D0 (RPLSTST) ~540 k/s with the tape standing still** (4100: ~0) - the SLR5's read channel puts out noise
+pulses with no data; the decoder ignores them. While reading, D0 ~770-870 k/s and **D3 (pin 8) is active only
+while the drive reads** (~300 k/s; quiet on the 4100) - possibly a read gate, not used yet.
+
+Scratch tape (QIC-120), `mt rewind; dd bs=512 count=2000; mt rewind` under a 30 s capture; the 13 s with the
+tape moving decoded with the 4100 settings (`--channel 0 --edges rising --format qic120`; `--edges both`, the
+CLI default, finds the blocks but no CRC-good ones): bit cell 825.6 ns (100.9 % of nominal), 2,442 blocks found,
+2,433 CRC-good (75 by the tracking-PLL retry), 2,081 unique, 0 bad. **All 2,000 blocks the drive returned over
+SCSI are byte-identical to the flux decode.**
+
 ## Still to check on the drive
 
-1. Rear header pins 5 (RPLSTST) and 7 (RCLK) with a scratch QIC-150/120 tape: same pulse train as the 4100?
-2. Read speed indices for QIC-150/120 on the SLR5 (`svcport.py speed` after loading a cartridge).
-3. Counter `$28B9` counting during motion (`tools/counter_watch.py` on a scratch tape).
-4. Head status (`svcport.py head status`) with a cartridge loaded: track table and offset unit.
+1. ~~Pins 5/7 carry the same signals~~ (yes). ~~QIC-120 speed index~~ (12). ~~Head status~~ (works).
+2. Service-port motion (`$40`/`$41`/`$42`) and counter `$28B9` during motion: `tools/counter_watch.py`.
+3. Head offset and track seeks (`svcport.py head offset/seek`), reverse tracks.
+4. A QIC-150 cartridge (speed index, last track 17).
