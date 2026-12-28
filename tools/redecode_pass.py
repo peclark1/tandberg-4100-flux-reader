@@ -90,6 +90,11 @@ def main():
         d = old_b - new_b                      # per-track number = tape number - base
         with db:
             n = db.execute("update readings set addr = addr + ? where track = ?", (d, t)).rowcount
+            gone = db.execute("delete from readings where track = ? and addr < 0", (t,)).rowcount
+        if gone:
+            print(f"track {t}: {gone} reading(s) that now fall before the track's start removed (stray blocks)")
+        with db:
+            pass
         tb[str(t)] = new_b
         meta["track_base"] = tb
         hi = db.execute("select max(addr) from readings where ok = 1").fetchone()[0]
