@@ -290,19 +290,29 @@ class RealDrive(DriveBackend):
         sf, sn = self.a["speed_fmt"], self.a["speed_now"]
         fmt, cur = self.p.peek(sf), self.p.peek(sn)
         lo, hi = self.a["speed_range"]
-        if fmt != cur and lo <= fmt <= hi:
-            # 2026-12-27, a QIC-120 cartridge at speed index 6 (bit cell 693 ns, the scratch tape: 5): with the
-            # drive's retries at 1 its one-block read failed and $2880 stayed at the previous cartridge's 5.
-            # Writing $205E into $2880 (the one-byte poke of `svcport.py speed fix`) was all it took: an 8 s
-            # pass from BOT then decoded 2,056 of 2,059 blocks.
-            r = self.p.command(0xC0, bytes([sn & 0xFF, sn >> 8, fmt]), 1)
-            cur = self.p.peek(sn)
-            note += (f"; {read_note}, so the start speed was set to this cartridge's {fmt} through the service "
-                     f"port (reply {r.hex() or 'none'})")
-        if fmt != cur:
-            raise DriveError(f"after the prime read the drive's start speed is {cur} but this cartridge reads at "
-                             f"{fmt}, so the drive has not set itself up for this cartridge ({read_note}). "
-                             "The tape is at BOT and was not moved otherwise.")
+        if self.a.get("prime_speed") == "drive":
+            # SLR5 09:38 (2026-12-28): the drive's own read attempts on the COBOL cartridge ran at index 12 while
+            # $2060 said 14; at 14 the forward track read but the reverse track decoded at quality ~2, at 12 it
+            # read at ~20 (tools/reverse_offset_sweep.py --speeds 12 14). Keep what the drive chose for its read.
+            if not lo <= cur <= hi:
+                raise DriveError(f"after the prime read the drive's start speed is {cur}, not a read speed "
+                                 f"({lo}..{hi}) - the drive has not set itself up for this cartridge ({read_note}). "
+                                 "The tape is at BOT and was not moved otherwise.")
+            note += f"; {read_note}; read speed {cur}, as the drive chose it (cartridge byte: {fmt})"
+        else:
+            if fmt != cur and lo <= fmt <= hi:
+                # 2026-12-27, a QIC-120 cartridge at speed index 6 (bit cell 693 ns, the scratch tape: 5): with the
+                # drive's retries at 1 its one-block read failed and $2880 stayed at the previous cartridge's 5.
+                # Writing $205E into $2880 (the one-byte poke of `svcport.py speed fix`) was all it took: an 8 s
+                # pass from BOT then decoded 2,056 of 2,059 blocks.
+                r = self.p.command(0xC0, bytes([sn & 0xFF, sn >> 8, fmt]), 1)
+                cur = self.p.peek(sn)
+                note += (f"; {read_note}, so the start speed was set to this cartridge's {fmt} through the service "
+                         f"port (reply {r.hex() or 'none'})")
+            if fmt != cur:
+                raise DriveError(f"after the prime read the drive's start speed is {cur} but this cartridge reads at "
+                                 f"{fmt}, so the drive has not set itself up for this cartridge ({read_note}). "
+                                 "The tape is at BOT and was not moved otherwise.")
         self.cal = {"bot": self._peek32(self.a["pos"]) - BOT_POS}     # at BOT after the rewind
         self.at_end, self.end_side = True, "BOT"
         self.cur_track = self.p.peek(self.a["track"])

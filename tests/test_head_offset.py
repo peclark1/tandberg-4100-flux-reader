@@ -446,3 +446,19 @@ def test_motion_commands_restore_the_port_timeout():
     assert p.s.timeout == 0.5
     d.stop()
     assert p.s.timeout == 0.5
+
+
+def test_slr5_prime_keeps_the_drives_own_read_speed():
+    """SLR5: $2060 said 14 but the drive read (and the reverse track only decodes) at 12 - no poke."""
+    from types import SimpleNamespace as NS
+
+    class P(FakePort):
+        def command(self, cmd, args, n):
+            raise AssertionError("no speed poke on the SLR5")
+    p = P("=09:38")
+    p.mem[p.prof["speed_fmt"]], p.mem[p.prof["speed_now"]] = 14, 12
+    d = real(p)
+    d._sg = RetryDrive(retries=1).sg
+    d._sudo = lambda *cmd: NS(returncode=1 if cmd[0] == "dd" else 0, stderr="dd: IO error: Input/output error")
+    note = d.prime()
+    assert p.mem[p.prof["speed_now"]] == 12 and "read speed 12, as the drive chose it" in note

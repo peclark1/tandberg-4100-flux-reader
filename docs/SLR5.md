@@ -152,6 +152,20 @@ cartridge ran at index **12**; 14 appeared only while it repositioned in reverse
 `$2060`) and read track 0 well at 14, but the reverse track may need 12 (or the index may select read-channel
 settings, not only speed): `--speeds 12 14` test.
 
+### Speed index: the cause (2026-12-28, `--offsets 0 --speeds 12 14 12 14`, track 1 reverse, 8 s each)
+
+| Pass | speed | blocks | median quality |
+|---|---|---|---|
+| 1 | 12 | 1,837 | 20.3 |
+| 2 | 14 | 659 | 2.3 |
+| 3 | 12 | 1,838 | 21.0 |
+| 4 | 14 | 639 | 2.3 |
+
+At index 12 the reverse track reads like the 4100 (~20); at 14 it is unreadable. The drive's own read used 12;
+`$2060` (14) is not the read speed on 09:38. `RealDrive.prime` now keeps the speed the drive chose for its read
+on the SLR5 (`prime_speed="drive"` in the profile) instead of writing `$2060` into `$28BE`. Pin 8 was silent at
+12 and active (~40 k/s) at 14, so on the SLR5 it does not mean "data locked"; still unidentified.
+
 ## Still to check on the drive
 
 1. ~~Pins 5/7 carry the same signals~~ (yes). ~~QIC-120 speed index~~ (12). ~~Head status~~ (works).
