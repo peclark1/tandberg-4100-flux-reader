@@ -441,6 +441,11 @@ class MainWindow(QMainWindow):
         self.activity.show_ready(title, "", text)
 
     def on_next(self):
+        if self.current in (PLAN, REREAD) and not self.done(self.current) and not self.summary.get("plan_total"):
+            self.current = EXPORT                       # no plan wanted: straight to Export
+            self.update_wizard()
+            self.show_guide()
+            return
         if self.current == REREAD and not self.done(REREAD):
             if QMessageBox.question(self, "Skip re-reads", f"{self.summary.get('plan_pending', 0)} planned passes "
                                     "have not run yet. Skip them and go to Export?") != QMessageBox.Yes:
@@ -461,10 +466,14 @@ class MainWindow(QMainWindow):
         self.step_title.setText(TITLES[self.current])
         ready = self.done(self.current) or (self.current == MAP and self.done(SURVEY))
         skip = self.current == REREAD and not ready and self.summary.get("plan_total", 0) > 0
+        # a finished survey can go straight to Export without any re-reads (2026-12-28: Next stayed greyed out on
+        # the Re-read plan step when no plan was wanted)
+        no_plan = (self.current in (PLAN, REREAD) and not ready and not skip
+                   and bool(self.summary.get("survey_complete")))
         self.back_btn.setEnabled(self.current > 0 and not self.busy)
         self.next_btn.setVisible(self.current != EXPORT)
-        self.next_btn.setText("Skip remaining  →" if skip else "Next  →")
-        self.next_btn.setEnabled(not self.busy and bool(ready or skip))
+        self.next_btn.setText("Skip remaining  →" if skip else "Skip to Export  →" if no_plan else "Next  →")
+        self.next_btn.setEnabled(not self.busy and bool(ready or skip or no_plan))
         set_kind(self.next_btn, "primary" if ready and not self.busy else None)
         actions = (self.setup_btn, self.survey_btn, self.plan_btn, self.reread_btn, self.export_btn)
         for b in actions:
