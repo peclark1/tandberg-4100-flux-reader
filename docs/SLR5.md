@@ -16,6 +16,14 @@ firmware keeps the things the app reads and calls through the service port.
   descriptor: 512-byte fixed blocks, buffered mode. Vendor pages 20h (`00 00 18 08 00 00 89 40 00 00`), 21h/22h
   (all FF). Log pages 00, 01, 02, 03 (read error counters), 2Eh (TapeAlert), 30h-32h, 36h.
 
+Tandberg's *TDC 4000 Series SCSI-2 Interface Functional Specifications* (May 1997, 423042) covers the SLR5
+4.0/8.0GB. From it: QIC-120 and QIC-150 are read and written (QIC-24 is not supported on the SLR5); page 01h read
+retry count is changeable, legal 1..24, default 24 (so `set_read_retries(1)` is the lowest setting, as on the
+4100); DCR disables ECC (QIC-525 and up only). Page 20h (Miscellaneous) on this drive: byte 8 = `89h` = DTM1,
+EADS and FAST set (FAST space mode on; factory default is off); byte 9 = `40h` = LED function 4; load function
+0 (auto load); byte 11 = 0, ARD off (no auto read of the first block on insertion). READ BUFFER mode 010b has
+buffer IDs 0 data buffer, 1 CPU memory, 2 hardware registers, 3 internal RAM.
+
 ## Service port
 
 Same pins (1 drive TX, 3 drive RX), same 19,200 baud, **same unlock key** (`8E 55 00 AA FF 5F A0 93 6C` → `00 00`).
@@ -65,6 +73,14 @@ are still there - never send them.
 The 09:38 seek adds ±73 sixteenths on the write-head path (`$7E` bit 1) depending on the track's parity; the
 read path is the 07:08 one. These are in `tools/drive_profiles.py`; `svcport.py` and `qicrecover/real.py`
 pick the profile from the revision at `$4011` (bank 0) after unlocking, and refuse an unknown revision.
+
+## First service-port look with a cartridge (QIC-150 scratch tape, 2026-12-28)
+
+`head status`: last track index 17 (QIC-150), offset unit 38/16 = 2.38 steps (the 4100's QIC-120 value too),
+track centres 0:1738 1:1873 2:2010 3:1805 4:1670 5:1942 ... 16:1534 17:1534, head standing at step 2341 (not on
+a track: parked after the load), flags `$63`=08 `$67`=00 `$7E`=00. `speed`: `$2060` = 0, `$28BE` = 14 - before
+any read; the 4100's indices are 1..6, so the SLR5's speed numbering is checked after a one-block read.
+`verify`: reset vectors and both headers match the dump.
 
 ## Still to check on the drive
 
