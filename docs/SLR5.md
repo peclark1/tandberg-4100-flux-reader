@@ -114,6 +114,28 @@ poll; 6 s forward then reverse brought it back past the start and the drive stop
 One counter peek after the BOT stop took 30.5 s: the motion command had left the port timeout at 15 s, so a
 missed reply waited 15 s before the BREAK recovery. Fixed in `RealDrive` (timeout restored after `$40`-`$42`).
 
+## COBOL tape (G0182) survey on the SLR5, tracks 0-2 (2026-12-28)
+
+Project `cobol-slr5-try1`. Setup: the one-block prime read failed with retries at 1 (as on the 4100 with this
+cartridge); the app set the start speed to the cartridge's **14** through the service port. Results:
+
+| Track | Direction | Median timing quality | Read / bad |
+|---|---|---|---|
+| 0 | forward | 23 | 17,188 / 3 |
+| 1 | reverse | 2-3 | 3,204 / 14,010 |
+| 2 | forward | 17, 11 | 13,417 / 1,390 |
+
+Pass 3 (track 1, reverse, 41 s): bit cell 839 ns (99.3 %, same speed as forward), pin 5 edge rate as on track 0
+(~910 k/s), but only 2,629 blocks found where ~10,000 passed the head, and 2,486 of the 2,493 good ones needed the
+tracking-PLL retry. **Pin 8 (D3), active through the whole forward track-0 pass (~450 k/s), stayed silent for the
+whole reverse pass.** The capture also dropped out three times (after 25-65 s; analyzer and DTECH on separate
+controllers, so not the 2026-12-27 shared-port problem).
+
+The service-port motion path is the drive's own (09:38 `$1F89` → `$7660` → `$7757`/`$779E`, step for step the
+07:08 code; direction = ASIC `$0416` bit 3 where 07:08 uses PA6). The drive's own read of track 0 put the head at
+stepper 1691 = table − 73/16, exactly the app's seek. Open: head offset on the reverse track
+(`tools/reverse_offset_sweep.py`), and what pin 8 is.
+
 ## Still to check on the drive
 
 1. ~~Pins 5/7 carry the same signals~~ (yes). ~~QIC-120 speed index~~ (12). ~~Head status~~ (works).
