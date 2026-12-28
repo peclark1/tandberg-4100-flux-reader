@@ -34,7 +34,7 @@ def main():
     fmt = F.get(a.format)
     rows = []
     for path in sorted(glob.glob(os.path.join(a.sweepdir, "pass*_off*.bin"))):
-        m = re.search(r"pass(\d+)_off_?([pm+-]?)(\d+)\.bin$", path)
+        m = re.search(r"pass(\d+)(?:_s\d+)?_off_?([pm+-]?)(\d+)\.bin$", path)
         if not m:
             continue
         pas, off = int(m.group(1)), int(m.group(3)) * (-1 if m.group(2) in ("m", "-") else 1)
@@ -53,7 +53,7 @@ def main():
                 cur = best.get(b.addr)
                 if cur is None or (b.crc_ok and not cur.crc_ok) or (b.crc_ok == cur.crc_ok and b.quality > cur.quality):
                     best[b.addr] = b
-        row = {"pass": pas, "offset": off, "blocks": len(blks), "bad": sum(not b.crc_ok for b in blks),
+        row = {"pass": pas, "file": os.path.basename(path), "offset": off, "blocks": len(blks), "bad": sum(not b.crc_ok for b in blks),
                "scored": len(qs), "median": statistics.median(qs) if qs else None,
                "p10": qs[len(qs) // 10] if qs else None, "p90": qs[9 * len(qs) // 10] if qs else None,
                "missing_pulses": sum(b.violations for b in good),
@@ -68,7 +68,7 @@ def main():
                       for k, v in r["watch"].items())
         med = f"{r['median']:.1f}" if r["median"] is not None else "-"
         print(f"{r['pass']:>4} {r['offset']:>+6d} {r['blocks']:>6} {r['bad']:>4} {r['scored']:>6} {med:>8} "
-              f"{(r['p10'] or 0):>6.1f} {(r['p90'] or 0):>6.1f} {r['missing_pulses']:>5}  {w}")
+              f"{(r['p10'] or 0):>6.1f} {(r['p90'] or 0):>6.1f} {r['missing_pulses']:>5}  {w}  {r['file']}")
     by = {}
     for r in rows:
         if r["median"] is not None:

@@ -14,6 +14,10 @@ Steps, every motion captured (no motion without a running capture), tape stopped
 Then decode:   python3 tools/offset_quality.py OUTDIR --blocks 17000-35000 --watch ""
 
     python3 tools/reverse_offset_sweep.py OUTDIR [--track 1] [--seconds 8] [--offsets 0 4 -4 2 -2 0]
+    python3 tools/reverse_offset_sweep.py OUTDIR --offsets 0 --speeds 12 14 12 14   # speed-index test
+
+--speeds: before each reverse pass, write that speed index into the drive's next-start speed byte (the same
+one-byte RAM poke the app's Setup uses); only indices the drive itself was seen using (SLR5: 12, 14).
 
 Scratch or already-recovered cartridge only, write-protected. Offsets: firmware units, -4..+4.
 """
@@ -56,7 +60,10 @@ def main():
     ap.add_argument("--lead", type=float, default=12, help="seconds forward from BOT before the first pass")
     ap.add_argument("--rest", type=float, default=10)
     ap.add_argument("--offsets", type=int, nargs="+", default=[0, 4, -4, 2, -2, 0])
+    ap.add_argument("--speeds", type=int, nargs="+", help="speed index per pass (cycled with the offsets)")
     a = ap.parse_args()
+    if a.speeds and not set(a.speeds) <= {12, 14}:
+        sys.exit("--speeds: only 12 and 14 (the indices the SLR5 itself used for QIC-120)")
     if a.track % 2 == 0:
         sys.exit("use an odd (reverse) track")
     if any(abs(o) > 4 for o in a.offsets):
@@ -72,16 +79,26 @@ def main():
         d.seek_track(a.track, 0)
         print(f"lead-in: {a.lead:.0f} s forward on track {a.track} (positioning)")
         run(d, os.path.join(a.outdir, "lead_fwd.bin"), FORWARD, a.lead)
-        for i, off in enumerate(a.offsets, 1):
+        sn = d.a["speed_now"]
+        n = max(len(a.offsets), len(a.speeds or []))
+        for i in range(1, n + 1):
+            off = a.offsets[(i - 1) % len(a.offsets)]
             if i > 1:
                 print(f"   rest {a.rest:.0f} s")
                 time.sleep(a.rest)
             d.seek_track(a.track, off)
+            spd = ""
+            if a.speeds:
+                v = a.speeds[(i - 1) % len(a.speeds)]
+                r = d.p.command(0xC0, bytes([sn & 0xFF, sn >> 8, v]), 1)
+                if r != b"\x00" or d.p.peek(sn) != v:
+                    raise RuntimeError(f"speed poke failed (reply {r.hex() or 'none'})")
+                spd = f"_s{v}"
             tag = f"m{-off}" if off < 0 else f"p{off}"
-            path = os.path.join(a.outdir, f"pass{i:02d}_off_{tag}.bin")
+            path = os.path.join(a.outdir, f"pass{i:02d}{spd}_off_{tag}.bin")
             size = run(d, path, REVERSE, a.seconds)
-            print(f"pass {i}: offset {off:+d}, reverse {a.seconds:.0f} s -> {os.path.basename(path)} "
-                  f"({size / 1e6:.0f} MB)", flush=True)
+            print(f"pass {i}: offset {off:+d}{', speed ' + spd[2:] if spd else ''}, reverse {a.seconds:.0f} s -> "
+                  f"{os.path.basename(path)} ({size / 1e6:.0f} MB); speed byte now {d.p.peek(sn)}", flush=True)
             run(d, os.path.join(a.outdir, f"back{i:02d}.bin"), FORWARD, a.seconds)
     except KeyboardInterrupt:
         print("cancelled")
