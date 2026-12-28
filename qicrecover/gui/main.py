@@ -406,6 +406,17 @@ class MainWindow(QMainWindow):
                 (s.get("plan_total", 0) > 0 and s.get("plan_pending", 1) == 0) or nothing_bad,
                 self.exported][i]
 
+    def start_step(self):
+        """Where a reopened project starts. A finished survey needs no drive to look at or export, so it does not
+        start on Setup (2026-12-28: reopening a project only to write its tape image forced a prime - a rewind
+        and a read). Setup is still required, by the engine, before anything that moves the tape."""
+        s = self.summary
+        if not s.get("survey_complete"):
+            return self.furthest()
+        if s.get("plan_total", 0) > 0 and s.get("plan_pending", 0) == 0:
+            return EXPORT
+        return MAP
+
     def furthest(self):
         i = 0
         while i < EXPORT and self.done(i):
@@ -651,7 +662,7 @@ class MainWindow(QMainWindow):
         if first:
             if self.summary.get("plan_total"):
                 self.reached_plan = True
-            self.current = self.furthest()
+            self.current = self.start_step()
             self.show_guide()
         self.update_wizard()
 
