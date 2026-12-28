@@ -74,12 +74,36 @@ matches 07:08 (docs/SERVICE_PORT.md):
   - Header layout as far as decoded: byte 1 = address bits 7..0, bytes 2–3 = address bits 15..8 and
     23..16, bytes 4–6 = count, low byte first. This still needs checking before any use.
 
-Programming the flash from the buffer (the "save" step) is a separate routine, still to be found. It
-probably runs from RAM, since code at $2326 and $230D is in the $2000 RAM range.
+## The flash-update module (the "save" step)
 
-## Next steps (analysis only, nothing sent to the drive)
+Bank 1 $1004–$1FFF is a self-contained module, linked to run from **external RAM $2000–$2FFB**: RAM
+address = flash address − $1004 + $2000. For example, RAM $2326 = flash 1:$132A, the bank-select helper.
+Its entry point is RAM $2000. What has been decoded so far:
+- **Flash chip:** Intel 28F010-style commands written at $8000. `$90` reads the chip ID; the module looks
+  the ID up in a table at RAM $248D (11-byte entries) and copies that chip's timing parameters into EEPROM
+  $0E84–$0E8C (unknown ID → error `$83`). `$20 $20` erases the whole chip, so there are no sectors.
+  ASIC $040D bit 0 is set and cleared around erase and program, probably switching the 12 V programming
+  voltage.
+- **Data source:** the drive's data buffer, read through ASIC $0428/$042A (address) and $0417 (data).
+- **Progress and errors on the service port:** RAM $28A5 = flash 1:$18A9 sends one byte by polling the SCI.
+  On an error the module sends a code and stays in a loop (RAM $2346/$23B6). **That fits the November
+  SCSI timeout: the save failed partway and sat in this loop.**
+- **On success:** if EEPROM $0FFC holds `A5 5A`, it writes the firmware-valid marker to $0FFE. Then it
+  clears bit 7 of $0FFB, writes `$02` to ASIC $043F and waits for a reset.
 
-1. Find the mode-5 save routine and the 08:01 trailer check, so we know what the save expects.
-2. Work out which service-port commands are safe to use before the main loop dies.
-3. Plan a recovery that keeps the CPU in polled code: load the original 08:01 image with `$8C`, then start
-   the save without depending on the damaged main loop.
+Since the 28F010 erases only as a whole chip, the brick is most likely an erase followed by programming
+that stopped partway. The parts that still work are the reset code, the start-up check, the serial
+interrupt code, the dispatcher tables and the unlock handler (bank 0 $4xxx; bank 1 $1xxx–$5Bxx). That
+suggests programming got at least that far. The recovery loop at bank 1 $D80F is probably still blank,
+which would explain the dying main loop and the dark LED.
+
+## Recovery options
+
+1. **Service port only.** Load the image into the data buffer with `$8C`, which runs polled with
+   interrupts off. Then copy the module to RAM and start it at $2000. Copying and starting need a deferred
+   call (`$CA`/`$D6`), and the main loop that runs deferred calls is the damaged part. So this needs a trick,
+   such as changing the interrupt's return address in RAM with the immediate poke `$C0`. Uncertain.
+2. **68HC11 special bootstrap mode (MODA = MODB = 0 at reset).** The processor's own ROM loads a small
+   program over the SCI into internal RAM and runs it, with no flash involved. Our program can dump the
+   flash and EEPROM, then program the 28F010 using the module's own algorithm and timing values. This needs
+   access to the processor's MODA and MODB pins on the board.
