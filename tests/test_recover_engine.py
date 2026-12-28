@@ -197,7 +197,7 @@ def test_slip_check_uses_where_the_survey_saw_the_blocks():
     from qicrecover.drive import Reading
     d, e = make()
     e.setup(True)
-    e.s.slip_limit_counts, e.s.slip_limit_frac = 20.0, 0.02   # the mechanism, at the old tight limits
+    e.s.slip_limit_counts, e.s.slip_limit_frac, e.s.first_read_limit_frac = 20.0, 0.02, 0.02  # old tight limits
     track, step = 0, 2.68
     real = {a: e.cart.block_position(track, a) + (44 if a >= 250 else 0) for a in range(200, 300)}
 
@@ -267,7 +267,7 @@ def test_first_track_spacing_is_learned_then_slip_still_caught():
     from qicrecover.drive import Reading
     d, e = make()
     e.setup(True)
-    e.s.slip_limit_counts, e.s.slip_limit_frac = 20.0, 0.02   # the mechanism, at the old tight limits
+    e.s.slip_limit_counts, e.s.slip_limit_frac, e.s.first_read_limit_frac = 20.0, 0.02, 0.02  # old tight limits
     e.seen_at.clear()
     cpb0 = e.cart.counts_per_block
 
@@ -293,27 +293,28 @@ def test_cartridge_size_grows_to_what_the_tape_shows():
     assert e.cart.blocks_per_track == n0 + 501
 
 
-def test_tape_speed_profile_is_not_slip():
-    """2026-12-27: track 0 ran up to +2,070 counts off the even layout mid-tape and back at EOT."""
+def test_each_track_has_its_own_shape_first_read_is_reference():
+    """2026-12-27: every track ran up to ~2,400 counts off the even layout in its own shape, repeating on every
+    pass. A first read is not stopped for that; a second read that departs from the first one is."""
     from qicrecover.drive import Reading
     d, e = make()
     e.setup(True)
     e.seen_at.clear()
+    e.spacing_learned = True
     c = e.cart
     L = c.track_length
 
-    def bump(x):                                    # a smooth hump, 0 at both ends (this short simulated tape)
-        return 0.15 * L * math.sin(math.pi * min(max(x / L, 0), 1))
+    def shape(x):
+        return 0.15 * L * (x / L - 0.5)              # a ramp, like track 2: -7.5 % .. +7.5 % of the tape
 
-    def rd(track, a):
-        x = c.block_position(track, a)
-        return Reading(track=track, addr=a, position=0, ok=True, bad_bytes=[], source="flux", quality=30.0,
-                       counter=x + bump(x))
-    n = c.blocks_per_track
-    assert e._learn_profile(0, [(a, rd(0, a).counter) for a in range(n)])
-    part = [rd(1, a) for a in range(n // 2, n)]      # half of track 1: from the hump's top to BOT
-    e._slip_check(part, 1)                           # no Interlock: the profile explains it
-    e.pos_profile = []
-    e.spacing_learned = True
-    with pytest.raises(Interlock):
-        e._slip_check(part, 1)
+    def rd(a, extra=0.0):
+        x = c.block_position(1, a)
+        return Reading(track=1, addr=a, position=0, ok=True, bad_bytes=[], source="flux", quality=30.0,
+                       counter=x + shape(x) + extra * a)
+    first = [rd(a) for a in range(c.blocks_per_track)]
+    e._slip_check(first, 1)                          # first read of the track: its shape is not slip
+    for r in first:
+        e.seen_at[(1, r.addr)] = r.counter
+    e._slip_check([rd(a) for a in range(c.blocks_per_track)], 1)      # the same shape again: fine
+    with pytest.raises(Interlock):                   # real slip on the second read: caught
+        e._slip_check([rd(a, extra=0.3) for a in range(c.blocks_per_track)], 1)

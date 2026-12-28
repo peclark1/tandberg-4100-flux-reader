@@ -52,6 +52,7 @@ class Settings:
     margin_counts: float = 120.0      # distance carried past a region
     reread_margin_counts: float = 600.0
     end_zone_counts: float = 600.0    # no turnarounds this close to BOT/EOT
+    first_read_limit_frac: float = 0.20  # first read of a track (no reference of its own): gross failures only
     slip_limit_counts: float = 150.0  # drift of counter vs tape always tolerated
     slip_limit_frac: float = 0.06     # ...plus this fraction of the distance travelled in the pass. 2026-12-27:
                                       # a belt-driven cartridge read at 2.75%, 3.3% and ~4.8% off its first
@@ -208,11 +209,6 @@ class Engine:
                 "on r.pass_id = p.id where p.kind = 'survey' and r.ok = 1 "
                 "and coalesce(r.counter, r.pos) is not null order by r.rowid"):
             self.seen_at.setdefault((track, addr), ctr)
-        if self.cart and not self.pos_profile:
-            for t in sorted(self.track_done):
-                pts = [(a, c) for (tr, a), c in self.seen_at.items() if tr == t]
-                if self._learn_profile(t, pts):
-                    break
         if self.cart and all(t in self.track_done or t in self.track_blank for t in range(self.cart.tracks)):
             # the survey can be finished outside the app (tools/redecode_pass.py --end-of-data): the map is
             # then built here. Also covers bad blocks that no region holds yet (2026-12-27: "no damaged blocks"
@@ -402,9 +398,6 @@ class Engine:
                     self._pass("position", t, back, None, None, reason=f"wind to the start of track {t}")
                 self.ctx = {"kind": "survey"}
                 n = self._pass("survey", t, d, start=None, end=None, reason=f"survey track {t}")
-                if not self.pos_profile:
-                    self._learn_profile(t, [(r.addr, getattr(r, "counter", float("nan")))
-                                            for r in self.last_readings if r.ok])
                 self._learn_size()
                 self._mark_missing(t)
                 self._drop_doubtful(t)
@@ -1223,7 +1216,7 @@ class Engine:
     def _layout(self, track, a):
         """Expected counter position of block a: the nominal layout plus the learned tape-speed profile."""
         x = self.cart.block_position(track, a)
-        pr = self.pos_profile
+        pr = None       # 2026-12-27: each track has its own shape, so one track's profile does not fit the others
         if not pr:
             return x
         if x <= pr[0][0]:
@@ -1269,15 +1262,19 @@ class Engine:
         if len(seen) >= 20:
             pts, ref, basis = seen, (lambda a: self.seen_at[(track, a)]), "where the survey saw them"
         else:
-            if self.pos_profile:
-                ref, basis = (lambda a: self._layout(track, a)), "the layout learned from the first track"
-            else:
-                ref, basis = (lambda a: self.cart.block_position(track, a)), "the nominal layout"
+            ref, basis = (lambda a: self.cart.block_position(track, a)), "the nominal layout"
         res = [c - ref(a) for a, c in pts]
         k = max(3, min(10, len(res) // 5))
         med = lambda v: sorted(v)[len(v) // 2]
         span = abs(pts[-1][1] - pts[0][1])
         limit = self.s.slip_limit_counts + self.s.slip_limit_frac * span
+        if basis != "where the survey saw them":
+            # A track's first read has nothing of its own to compare with, and each track's block spacing is its
+            # own: on 2026-12-27 a cartridge's tracks ran -1,840 .. +2,420, +1,310 .. -870 and +1,190 .. -1,870
+            # counts off the even layout, each shape repeating within ~50 counts on every pass of that track
+            # (track 2 read six times). So the first read of a track becomes its reference, and only a gross
+            # mismatch stops it here; slip proper is caught when a track is read again.
+            limit = max(limit, self.s.slip_limit_counts + self.s.first_read_limit_frac * span)
         drift = abs(med(res[-k:]) - med(res[:k]))
         learn_at = 20 + 0.01 * span                    # spacing is learned from 1 %, well below the slip limit
         if basis == "the nominal layout" and drift > learn_at and not self.spacing_learned:
