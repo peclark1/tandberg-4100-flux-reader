@@ -136,6 +136,22 @@ The service-port motion path is the drive's own (09:38 `$1F89` → `$7660` → `
 stepper 1691 = table − 73/16, exactly the app's seek. Open: head offset on the reverse track
 (`tools/reverse_offset_sweep.py`), and what pin 8 is.
 
+### Reverse-track offset sweep (2026-12-28, `tools/reverse_offset_sweep.py`, track 1, 8 s each)
+
+| Offset (units) | 0 | +4 | −4 | +2 | −2 | 0 |
+|---|---|---|---|---|---|---|
+| blocks found | 580 | 584 | 567 | 581 | 623 | 629 |
+| median quality | 2.4 | 2.4 | 2.4 | 2.4 | 2.4 | 2.4 |
+| pin 8 (k edges/s) | 5-24 | 11-23 | 0 | 23-41 | 29-55 | 39-62 |
+
+Head offset makes no difference (the 4100 read this track at quality ~23 and pin 8 ~250 k/s). Pin 8 is barely
+active at any offset. Not a positioning problem.
+
+Speed index: watching the drive read by itself (`tools/head_watch.py`), its forward read attempts on this
+cartridge ran at index **12**; 14 appeared only while it repositioned in reverse. The app had set 14 (from
+`$2060`) and read track 0 well at 14, but the reverse track may need 12 (or the index may select read-channel
+settings, not only speed): `--speeds 12 14` test.
+
 ## Still to check on the drive
 
 1. ~~Pins 5/7 carry the same signals~~ (yes). ~~QIC-120 speed index~~ (12). ~~Head status~~ (works).
