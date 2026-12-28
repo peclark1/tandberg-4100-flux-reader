@@ -77,7 +77,16 @@ def main():
         tb, tt = meta.get("track_base") or {}, meta.get("track_top") or {}
         if str(t) not in tb or str(t - 1) not in tt:
             sys.exit(f"track {t}: no numbering recorded, or track {t - 1}'s end unknown")
-        old_b, new_b = tb[str(t)], tt[str(t - 1)]
+        old_b = tb[str(t)]
+        nums = sorted(a for (a,) in db.execute("select addr from readings where track = ? and ok = 1", (t,)))
+        if len(nums) < 100:
+            sys.exit(f"track {t}: too few good readings to re-anchor")
+        lowest = old_b + nums[len(nums) // 1000]       # the dense start, not a lone stray block
+        prev = tt[str(t - 1)]
+        if abs((lowest - 1) - prev) > 64:
+            sys.exit(f"track {t}: its blocks start at tape block {lowest}, not just after track {t - 1}'s last "
+                     f"({prev}) - not re-anchored; paste this to Claude")
+        new_b = lowest - 1
         d = old_b - new_b                      # per-track number = tape number - base
         with db:
             n = db.execute("update readings set addr = addr + ? where track = ?", (d, t)).rowcount
@@ -88,7 +97,7 @@ def main():
             meta["cartridge"]["blocks_per_track"] = int(hi) + 1
         meta["regions"], meta["plan"] = [], []
         json.dump(meta, open(pj, "w"), indent=1)
-        print(f"track {t}: base {old_b} -> {new_b} (track {t - 1} ended at tape block {new_b}); {n} readings "
+        print(f"track {t}: base {old_b} -> {new_b} (track {t - 1} ended at tape block {prev}); {n} readings "
               f"renumbered by {d:+d}; blocks per track now {meta['cartridge']['blocks_per_track']}")
         return
     if "--forget-track" in opt:
