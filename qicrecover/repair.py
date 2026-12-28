@@ -55,13 +55,20 @@ def repair(addr, copies, fmt, track, max_fp, log):
             c[p[j]] += 0.25 if m[j] else 1.0
         votes.append(c)
     base = bytearray(c.most_common(1)[0][0] for c in votes)
-    # known header: B0 = track, B2 B3 = block number low 16 bits, B1 low nibble = bits 16..19 (type nibble kept)
+    # known header: B0 = track, B1 = block type (high nibble) | block number bits 16..19, B2 B3 = number. The
+    # type is taken from the copies' clean votes and held fixed: a search that may change it can turn a data
+    # block into a control block that carries no data (2026-12-27: a rebuild that dropped one 512-byte record)
     hb = n
+    tv = collections.Counter()
+    for p, m, _ in readings:
+        if not m[hb + 1]:
+            tv[p[hb + 1] >> 4] += 1
+    btype = tv.most_common(1)[0][0] if tv else 0
     base[hb] = track & 0xFF
-    base[hb + 1] = (base[hb + 1] & 0xF0) | ((addr >> 16) & 0x0F)
+    base[hb + 1] = (btype << 4) | ((addr >> 16) & 0x0F)
     base[hb + 2] = (addr >> 8) & 0xFF
     base[hb + 3] = addr & 0xFF
-    fixed = {hb, hb + 2, hb + 3}
+    fixed = {hb, hb + 1, hb + 2, hb + 3}
     # uncertainty: share of the vote not on the leading value
     unsure = []
     for j, c in enumerate(votes):

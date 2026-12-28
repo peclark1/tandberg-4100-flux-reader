@@ -1,4 +1,5 @@
 """Export a project to a SIMH .tap image from its stored captures (no tape motion). See tools/export_project.py."""
+import collections
 import json
 import os
 import pickle
@@ -245,6 +246,11 @@ def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=p
                              crc_stored=int.from_bytes(payload[n + fmt.ctl_len:], "big"),
                              notes=list(by[a].notes) + [info])
                 BlockDecoder(fmt)._parse(nb, False)
+                types = collections.Counter(b.btype for b in copies)
+                if types and nb.btype != types.most_common(1)[0][0]:
+                    log(f"block {a}: rebuild changes the block type ({types.most_common(1)[0][0]} -> {nb.btype}) "
+                        "- not used")
+                    continue
                 if nb.addr == a:
                     by[a] = nb
                     repaired.append((a, info))
