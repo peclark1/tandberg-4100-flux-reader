@@ -354,3 +354,25 @@ it sends an action's reply, so the next action can be sent at once. If the last 
   `shot.py`: headless walkthrough with screenshots (`--screenshot PREFIX`, `SHOT_SCENARIO=slip`).
 - Launch: `python -m qicrecover.gui --sim` (starts an engine with the simulator) or `--real --serial /dev/ttyUSB0`.
   Simulator options: `--sim-slip-after N`, `--sim-write-offset STEPS`, `--sim-dropout RATE`.
+
+## Export: several reads of one cartridge (2026-12-27)
+
+The Export step works from the stored captures alone, so the tape does not move. It does three things:
+
+1. It decodes every pass of the project. Passes decoded before are reused from `export/cache`.
+2. It pools those reads with every other project in the same folder that holds the **same cartridge**. A
+   cartridge is recognised by a fingerprint: a hash of the contents of its first 16 tape blocks, which is
+   stored in `project.json` after the first export. So starting a fresh project to read a tape again, as
+   COBOL-400 TRY2, TRY 3 and TRY4 did, adds reads rather than starting from nothing.
+3. For each block that no read got right, it tries the widened rebuild from all the damaged copies (see
+   `qicrecover/repair.py`). The rebuild uses votes that include flagged values, fixes the known header bytes,
+   and widens the most uncertain bytes first. It accepts a block only if exactly one combination passes the
+   CRC-16 within 3,276 combinations, which keeps the expected number of false matches at 0.05 or less.
+
+The output goes to `export/tape.tap` (SIMH, bad records flagged), `export/fileNNN.bin` (one file per tape file)
+and `export/report.txt`. The report lists the passes used, each block still bad (with its track and the tape
+file and object it belongs to, taken from the IBM standard labels), and the decoded labels.
+
+From the command line, `tools/export_project.py PROJECT` does the same. `--also` names other projects
+explicitly, and `--no-combine` uses the project's own reads only. `tools/repair_block.py` shows the rebuild
+for single blocks in detail.

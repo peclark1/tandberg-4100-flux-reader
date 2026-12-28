@@ -388,10 +388,12 @@ class MainWindow(QMainWindow):
     def page_export(self):
         self.export_btn = self._action("Write tape image and report", lambda: self.run_action("export"))
         self.export_lbl = label("", "body", wrap=True, rich=True)
-        return self._page("Decodes every stored capture again (the tape does not move), merges all reads of each "
-                          "block and writes a SIMH .tap image, one file per tape file, and a report of the blocks "
-                          "still bad, into the project's export folder. The first run takes a few minutes; later "
-                          "runs reuse what was decoded.", self.export_btn, self.export_lbl)
+        return self._page("Decodes every stored capture again (the tape does not move), pools them with the reads in "
+                          "any other project of this same cartridge (found by its first blocks), rebuilds what it "
+                          "safely can from damaged copies, and writes a SIMH .tap image, one file per tape file, "
+                          "and a report of the blocks still bad, into the project's export folder. The first run "
+                          "takes a few minutes; later runs reuse what was decoded.", self.export_btn,
+                          self.export_lbl)
 
     # ------------------------------------------------------------------ wizard state
     def done(self, i):
@@ -589,6 +591,11 @@ class MainWindow(QMainWindow):
                 txt += (f"<br><span style='color:{T.OK_FG}'>✓</span> Tape image: <code>{html.escape(res['tap'])}"
                         f"</code><br>{res['blocks']:,} blocks in {res['files']} tape files; "
                         f"<b>{res['bad']}</b> still bad" + (":" + bad if bad else "."))
+                if res.get("combined"):
+                    txt += ("<br>Reads pooled from other projects of this cartridge: " +
+                            ", ".join(html.escape(c) for c in res["combined"]))
+                for a, info in res.get("repaired") or []:
+                    txt += f"<br><span style='color:{T.OK_FG}'>✓</span> Block {a:,} rebuilt from damaged copies"
             self.export_lbl.setText(txt)
         if "blocks" in res:
             self.update_summary(res)

@@ -104,6 +104,7 @@ class Engine:
         self.track_base = {}          # track -> tape block number before its first block (real drive; see real.py)
         self.track_top = {}           # track -> highest good tape block number seen on it
         self.track_cal = {}           # track -> counter reference relative to BOT (real drive), across sessions
+        self.fingerprint = None       # hash of the first tape blocks: identifies the cartridge (set by export)
         self.state = "new"
         self.action = None
         self.stop_flag = threading.Event()
@@ -158,6 +159,7 @@ class Engine:
                 "track_base": {str(k): v for k, v in self._track_base().items()},
                 "track_top": {str(k): v for k, v in self.track_top.items()},
                 "track_cal": {str(k): v for k, v in self.track_cal.items()},
+                "fingerprint": self.fingerprint,
                 "regions": [asdict(r) for r in self.regions]}
         with open(os.path.join(self.dir, "project.json"), "w") as f:
             json.dump(meta, f, indent=1)
@@ -180,6 +182,7 @@ class Engine:
         self.track_base = {int(k): v for k, v in (meta.get("track_base") or {}).items()}
         self.track_top = {int(k): v for k, v in (meta.get("track_top") or {}).items()}
         self.track_cal = {int(k): v for k, v in (meta.get("track_cal") or {}).items()}
+        self.fingerprint = meta.get("fingerprint")
         self.regions = [Region(**r) for r in meta.get("regions", [])]
         for (track, addr, ok, bad, src) in self.db.execute("select track, addr, ok, bad, source from readings"):
             self._merge(track, addr, bool(ok), json.loads(bad), src)
@@ -1012,12 +1015,18 @@ class Engine:
         if getattr(self.b, "track_base", None) is not None:      # real drive: build the tape image too
             from .export import export_project
             self._activity("export", "Writing the tape image", "Decoding the stored captures - the tape does not "
-                           "move. Passes decoded before are reused.")
+                           "move. Passes decoded before are reused, and other projects of this same cartridge "
+                           "are found and their reads pooled with this one's.")
             res = export_project(self.dir, log_fn=lambda m: (self.log(m),
                                                              self.emit({"event": "detail", "text": m})))
             out.update(res)
+            if res.get("fingerprint"):
+                self.fingerprint = res["fingerprint"]
+                self._save()
             self._activity("done", "Tape image written",
-                           f"{res['blocks']:,} blocks, {res['bad']} bad - {res['tap']}")
+                           f"{res['blocks']:,} blocks, {res['bad']} bad - {res['tap']}" +
+                           (f"; combined with {len(res['combined'])} other read(s) of this cartridge"
+                            if res.get("combined") else ""))
         return out
 
     # ------------------------------------------------------------------ the one place the tape moves

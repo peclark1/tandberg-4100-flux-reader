@@ -11,7 +11,11 @@ records and filemarks - is written out:
     PROJECT/export/report.txt       what was used, and every block that is still bad or missing
 
     python3 tools/export_project.py PROJECT [--passes 1,5,6] [--with-reverse] [--record-size 512]
-                                    [--also OTHER_PROJECT_OF_THE_SAME_CARTRIDGE ...]
+                                    [--also OTHER_PROJECT_OF_THE_SAME_CARTRIDGE ...] [--no-combine]
+
+Other projects of the same cartridge in the same folder are found by themselves (their first 16 blocks match)
+and their reads are pooled with this one's; blocks no read got right are then rebuilt from all the damaged
+copies where the CRC allows it (the method of tools/repair_block.py).
 
 Decoded captures are cached in PROJECT/export/cache, so running it again is quick. The app must be closed or
 idle; nothing here touches the drive.
@@ -31,12 +35,15 @@ def main():
     ap.add_argument("--with-reverse", action="store_true",
                     help="also use passes that ran against the track's recording direction")
     ap.add_argument("--record-size", type=int, default=512)
-    ap.add_argument("--also", action="append", default=[], metavar="PROJECT",
-                    help="another project made from the SAME cartridge: its captures count as more reads")
+    ap.add_argument("--also", action="append", default=None, metavar="PROJECT",
+                    help="another project made from the SAME cartridge: its captures count as more reads "
+                         "(default: every project in the same folder whose first blocks match is used)")
+    ap.add_argument("--no-combine", action="store_true", help="use this project's own reads only")
     a = ap.parse_args()
     try:
         export_project(a.project, [int(x) for x in a.passes.split(",")] if a.passes else None, a.with_reverse,
-                       a.record_size, log_fn=lambda s: print(s, flush=True), also=a.also)
+                       a.record_size, log_fn=lambda s: print(s, flush=True), also=a.also,
+                       auto_combine=not a.no_combine)
     except RuntimeError as e:
         sys.exit(str(e))
 

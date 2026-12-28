@@ -15,6 +15,58 @@ from .drive import Cartridge
 from .real import MAX_ADDR
 
 RATE = 16e6
+FP_BLOCKS = range(1, 17)      # tape blocks whose contents identify a cartridge (the first file: VOL1, HDR1 ...)
+
+
+def fingerprint(blocks):
+    """Identity of a cartridge: a hash of the CRC-good contents of its first 16 tape blocks. Two projects with
+    the same fingerprint are reads of the same tape (or of byte-identical copies), so their reads can be pooled."""
+    import hashlib
+    got = {}
+    for b in blocks:
+        if b.crc_ok and b.addr in FP_BLOCKS and b.addr not in got:
+            got[b.addr] = b.data
+    if len(got) < 12:
+        return None
+    h = hashlib.sha1()
+    for a in sorted(got):
+        h.update(a.to_bytes(4, "big") + bytes(got[a]))
+    return h.hexdigest()[:16]
+
+
+def _cached_fingerprint(Q):
+    """A project's fingerprint: stored in its project.json, else from its export cache (no decoding here)."""
+    try:
+        meta = json.load(open(os.path.join(Q, "project.json")))
+    except (OSError, ValueError):
+        return None, None
+    if meta.get("fingerprint"):
+        return meta["fingerprint"], meta
+    cache = os.path.join(Q, "export", "cache")
+    if os.path.isdir(cache):
+        for fn in sorted(os.listdir(cache)):
+            try:
+                with open(os.path.join(cache, fn), "rb") as f:
+                    fp = fingerprint(pickle.load(f))
+            except Exception:                           # noqa: BLE001
+                continue
+            if fp:
+                return fp, meta
+    return None, meta
+
+
+def same_tape_projects(P, fp, fmt_name):
+    """Other projects in the same folder whose fingerprint matches: other reads of this cartridge."""
+    parent = os.path.dirname(os.path.normpath(P))
+    out = []
+    for name in sorted(os.listdir(parent)):
+        Q = os.path.join(parent, name)
+        if os.path.normpath(Q) == os.path.normpath(P) or not os.path.isfile(os.path.join(Q, "project.json")):
+            continue
+        qfp, meta = _cached_fingerprint(Q)
+        if qfp == fp and meta and (meta.get("cartridge") or {}).get("format") == fmt_name:
+            out.append(Q)
+    return out
 
 
 def apply_repairs(P, blocks, fmt, log=print):
@@ -130,7 +182,8 @@ def load_blocks(P, passes=None, with_reverse=False, also=(), log=print):
     return blocks, used, cart, fmt
 
 
-def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=print, also=()):
+def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=print, also=None,
+                   auto_combine=True, auto_repair=True):
     """Decode the project's captures, merge, and write export/tape.tap, export/fileNNN.bin and
     export/report.txt. Returns a dict with the paths and counts. `also`: other project folders made from the
     SAME cartridge - their captures are added as more reads of each block (more copies for multi-pass repair).
@@ -144,11 +197,58 @@ def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=p
         log_fn(s)
         log_lines.append(s)
 
-    blocks, used, cart, fmt = load_blocks(P, passes, with_reverse, also, log)
+    blocks, used, cart, fmt = load_blocks(P, passes, with_reverse, (), log)
+    fp = fingerprint(blocks)
+    combined = list(also or [])
+    if also is None and auto_combine and fp:
+        combined = same_tape_projects(P, fp, cart.format)
+        if combined:
+            log("other reads of this cartridge (same first blocks): " +
+                ", ".join(os.path.basename(q) for q in combined))
+    for Q in combined:
+        qb, qused, _, _ = load_blocks(Q, None, with_reverse, (), log=lambda *x: None)
+        tag = os.path.basename(os.path.normpath(Q))
+        qfp = fingerprint(qb)
+        if fp and qfp and qfp != fp:
+            log(f"{tag}: a different cartridge (its first blocks differ) - not combined")
+            continue
+        for b in qb:
+            b.notes = [f"pass {tag}:{x[5:]}" if x.startswith("pass ") else x for x in b.notes]
+        log(f"{tag}: {len(qused)} passes, {sum(b.crc_ok for b in qb):,} good blocks added as further reads")
+        blocks += qb
+        used += [f"{tag}:{u}" for u in qused]
+    if fp and meta.get("fingerprint") != fp:
+        meta["fingerprint"] = fp
+        with open(os.path.join(P, "project.json"), "w") as f:
+            json.dump(meta, f, indent=1)
     blocks += apply_repairs(P, blocks, fmt, log)
     if not blocks:
         raise RuntimeError("nothing decoded - no usable captures in the project")
     by = merge(blocks, fmt, multipass=True, log=log)
+    repaired = []
+    if auto_repair:
+        from .repair import repair
+        base_t = {int(k): v for k, v in (meta.get("track_base") or {}).items()}
+        for a in sorted(by):
+            if by[a].crc_ok or by[a].filemark:
+                continue
+            copies = [b for b in blocks if b.addr == a and not b.crc_ok]
+            t = max((t for t, v in base_t.items() if v < a), default=0)
+            r = repair(a, copies, fmt, t, 0.05, log=lambda *x: None)
+            if r:
+                from dataclasses import replace
+                from qicflux.blocks import BlockDecoder
+                payload, info = r
+                n = fmt.data_len
+                nb = replace(by[a], data=payload[:n], ctl=payload[n:n + fmt.ctl_len], payload=payload,
+                             crc_ok=True, mask=bytes(len(payload)), gcr_errors=0, source="repair", alt=[],
+                             crc_stored=int.from_bytes(payload[n + fmt.ctl_len:], "big"),
+                             notes=list(by[a].notes) + [info])
+                BlockDecoder(fmt)._parse(nb, False)
+                if nb.addr == a:
+                    by[a] = nb
+                    repaired.append((a, info))
+                    log(f"block {a}: rebuilt from {len(copies)} damaged copies ({info})")
     lo, hi = min(by), max(by)
     bad = [x for x in range(lo, hi + 1) if x not in by or not (by[x].crc_ok or by[x].filemark)]
     log(f"merged: tape blocks {lo}..{hi}, {len(by)} present, {len(bad)} bad or missing")
@@ -205,6 +305,8 @@ def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=p
                 f.write(f"  file{k:03d}: {lb.rstrip()}\n")
     log(f"report: {os.path.join(out, 'report.txt')}")
     return {"tap": tap, "report": os.path.join(out, "report.txt"), "files": n, "blocks": len(by),
-            "bad": len(bad), "bad_blocks": [(x, where(x), file_of(x)) for x in bad]}
+            "bad": len(bad), "bad_blocks": [(x, where(x), file_of(x)) for x in bad],
+            "combined": [os.path.basename(os.path.normpath(q)) for q in combined], "repaired": repaired,
+            "fingerprint": fp}
 
 

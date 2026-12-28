@@ -54,3 +54,15 @@ def test_export_two_tracks(tmp_path):
     assert good >= 58                                   # all but the damaged one (and maybe a neighbour)
     rep = open(P / "export" / "report.txt").read()
     assert "track 1 block" in rep
+
+
+def test_other_reads_of_the_same_cartridge_are_pooled(tmp_path):
+    test_export_two_tracks(tmp_path)                    # builds tmp_path/proj and exports it
+    import shutil
+    shutil.copytree(tmp_path / "proj", tmp_path / "proj2", ignore=shutil.ignore_patterns("export"))
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "export_project.py"), str(tmp_path / "proj2")],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "other reads of this cartridge" in r.stdout and "proj:" in open(
+        tmp_path / "proj2" / "export" / "report.txt").read()
+    assert json.load(open(tmp_path / "proj2" / "project.json"))["fingerprint"]
