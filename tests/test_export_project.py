@@ -66,3 +66,13 @@ def test_other_reads_of_the_same_cartridge_are_pooled(tmp_path):
     assert "other reads of this cartridge" in r.stdout and "proj:" in open(
         tmp_path / "proj2" / "export" / "report.txt").read()
     assert json.load(open(tmp_path / "proj2" / "project.json"))["fingerprint"]
+
+
+def test_compare_projects_of_the_same_cartridge(tmp_path):
+    import shutil
+    test_export_two_tracks(tmp_path)
+    shutil.copytree(tmp_path / "proj", tmp_path / "proj2", ignore=shutil.ignore_patterns("export"))
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "compare_projects.py"),
+                        str(tmp_path / "proj"), str(tmp_path / "proj2")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "same" in r.stdout and "DIFFERENT" not in r.stdout
