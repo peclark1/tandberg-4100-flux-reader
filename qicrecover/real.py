@@ -32,9 +32,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tools"))
 sys.path.insert(0, os.path.join(HERE, ".."))
 
-POS_ADDR = 0x3563          # signed 32-bit physical position (tachometer)
-SPEED_NOW, SPEED_FMT = 0x2880, 0x205E
-LAST_TRACK = 0x3713
+# RAM addresses and routines differ per firmware revision: tools/drive_profiles.py (07:08 TDC 4100, 09:38 SLR5)
 OFFSET_LIMIT = 4           # firmware units; the drive's own retries use 0,0,-4,-4,+4,+4
 FORMATS = {14: "QIC-120", 17: "QIC-150"}   # last track index ($3713) after the drive identified the cartridge
 BOT_POS = -120.0           # engine coordinate of BOT
@@ -162,7 +160,12 @@ class RealDrive(DriveBackend):
         r = self.p.unlock()
         if r[:1] != b"\x00":
             raise DriveError(f"service port did not unlock (reply {r.hex() or 'none'})")
-        return {"backend": "real", "port": f"{self.port_name} unlocked", "tape": self.tape}
+        try:
+            self.a = self.p.prof
+        except KeyError as e:
+            raise DriveError(str(e))
+        return {"backend": "real", "port": f"{self.port_name} unlocked", "tape": self.tape,
+                "drive": f"{self.a['name']}"}
 
     def close(self):
         try:
@@ -174,7 +177,7 @@ class RealDrive(DriveBackend):
                 self.sig.send_signal(signal.SIGINT)
 
     def cartridge(self):
-        last = self.p.peek(LAST_TRACK)
+        last = self.p.peek(self.a["last_track"])
         fmt = FORMATS.get(last)
         if fmt is None:
             raise DriveError(f"the drive reports last track index {last}: cartridge not identified, or a format "
@@ -284,30 +287,31 @@ class RealDrive(DriveBackend):
                 else:
                     hint = ""
                 raise DriveError(f"{' '.join(cmd)} failed: {r.stderr.strip()}{hint}")
-        fmt, cur = self.p.peek(SPEED_FMT), self.p.peek(SPEED_NOW)
+        sf, sn = self.a["speed_fmt"], self.a["speed_now"]
+        fmt, cur = self.p.peek(sf), self.p.peek(sn)
         if fmt != cur and 1 <= fmt <= 6:
             # 2026-12-27, a QIC-120 cartridge at speed index 6 (bit cell 693 ns, the scratch tape: 5): with the
             # drive's retries at 1 its one-block read failed and $2880 stayed at the previous cartridge's 5.
             # Writing $205E into $2880 (the one-byte poke of `svcport.py speed fix`) was all it took: an 8 s
             # pass from BOT then decoded 2,056 of 2,059 blocks.
-            r = self.p.command(0xC0, bytes([0x80, 0x28, fmt]), 1)
-            cur = self.p.peek(SPEED_NOW)
+            r = self.p.command(0xC0, bytes([sn & 0xFF, sn >> 8, fmt]), 1)
+            cur = self.p.peek(sn)
             note += (f"; {read_note}, so the start speed was set to this cartridge's {fmt} through the service "
                      f"port (reply {r.hex() or 'none'})")
         if fmt != cur:
             raise DriveError(f"after the prime read the drive's start speed is {cur} but this cartridge reads at "
                              f"{fmt}, so the drive has not set itself up for this cartridge ({read_note}). "
                              "The tape is at BOT and was not moved otherwise.")
-        self.cal = {"bot": self._peek32(POS_ADDR) - BOT_POS}     # at BOT after the rewind
+        self.cal = {"bot": self._peek32(self.a["pos"]) - BOT_POS}     # at BOT after the rewind
         self.at_end, self.end_side = True, "BOT"
-        self.cur_track = self.p.peek(0x0066)
+        self.cur_track = self.p.peek(self.a["track"])
         self._unit = None                                 # re-read the offset unit for this cartridge
         return note
 
     def capabilities(self):
         # slow jog needs a tested slower speed index; slip check needs the counter recorded during motion.
         if self._unit is None and self.p:
-            u = self.p.peek(0x3714)
+            u = self.p.peek(self.a["offset_unit"])
             self._unit = u if 8 <= u <= 64 else 0          # sixteenths of a step; 0 before a cartridge is known
         # read_against_direction: on 2026-12-27 every pass that ran against track 1's recording direction decoded
         # 0 blocks, so re-reads go in the track's own direction only
@@ -340,13 +344,11 @@ class RealDrive(DriveBackend):
                 st["stepper"] == st["expected"]:
             self.head_offset, self.cur_track = offset, track
             return                                          # already there
-        f = st["flags"]
-        odd = {k: v for k, v, m in (("$0064", f["$0064"], 0x09), ("$007E", f["$007E"], 0x02),
-                                    ("$0068", f["$0068"], 0x80)) if v & m}
+        odd = svcport.odd_flags(st["flags"])
         if odd:
             raise DriveError(f"drive flags change the seek path ({odd}); head not moved")
-        self.p.call(0x7A59, 1, a=offset & 0xFF)             # $3711 = offset * $3714
-        self.p.call(0x7ACF, 1, a=track)                     # re-seek with the offset applied
+        self.p.call(self.a["set_offset"], 1, a=offset & 0xFF)   # head offset = offset * unit
+        self.p.call(self.a["seek"], 1, a=track)                 # re-seek with the offset applied
         t0 = time.time()
         while True:                                         # calls run deferred: wait for the stepper
             st = svcport.head_status(self.p, quiet=True)
@@ -361,14 +363,14 @@ class RealDrive(DriveBackend):
         self.cur_track = track
 
     def track(self):
-        return self.p.peek(0x0066)
+        return self.p.peek(self.a["track"])
 
     def _raw(self):
         """Counter now; while a capture runs, also record (samples written, counter) for the slip check."""
         now = time.time()
         if now - self._last[0] < 0.05 and self._last[1] is not None:
             return self._last[1]
-        raw = self._peek32(POS_ADDR)
+        raw = self._peek32(self.a["pos"])
         now = time.time()                  # a read can take long: the drive ignores the port ~30 s at BOT
         if self.sig is not None and self.capture_path and os.path.exists(self.capture_path):
             # third field: taken while the tape runs at speed (only those are used to time blocks)

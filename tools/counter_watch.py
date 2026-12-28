@@ -18,16 +18,21 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from qicrecover.drive import FORWARD, REVERSE  # noqa: E402
-from qicrecover.real import POS_ADDR, RealDrive  # noqa: E402
+from qicrecover.real import RealDrive  # noqa: E402
 
-WATCH = {"$2016 zone": 0x2016, "$007D": 0x007D, "$007E": 0x007E, "$0064": 0x0064, "$2880 spd": 0x2880}
+
+def watch(a):
+    w = {"$007D": 0x007D, "head flags": a["flags_head"], "adj flags": a["flags_adj"], "spd": a["speed_now"]}
+    if a["pos"] == 0x3563:                  # 07:08 only: $2016 tape zone
+        w = {"$2016 zone": 0x2016, **w}
+    return w
 
 
 def poll(d):
     t = time.time()
-    raw = d._peek32(POS_ADDR)
+    raw = d._peek32(d.a["pos"])
     t1 = time.time()
-    st = {k: d.p.peek(a) for k, a in WATCH.items()}
+    st = {k: d.p.peek(a) for k, a in watch(d.a).items()}
     t2 = time.time()
     return raw, (t1 - t) * 1000, (t2 - t1) * 1000, st
 
@@ -79,7 +84,7 @@ def main():
     try:
         print("== prime (rewind, one-block read, rewind)")
         d.prime()
-        print(f"   counter at BOT: {d._peek32(POS_ADDR)}")
+        print(f"   counter at BOT: {d._peek32(d.a["pos"])}")
         start, rows = run(d, FORWARD, a.seconds, a.outdir)
         changes = sum(1 for (_, x), (_, y) in zip(rows, rows[1:]) if x != y)
         print(f"   counter changed between {changes} of {len(rows) - 1} polls")

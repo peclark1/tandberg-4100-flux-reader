@@ -39,14 +39,17 @@ import os
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import drive_profiles  # noqa: E402
+
 KEY = bytes([0x55, 0x00, 0xAA, 0xFF, 0x5F, 0xA0, 0x93, 0x6C])   # wire order
 STATUS = {0x00: "OK", 0x81: "unknown command", 0x87: "bad argument", 0x85: "busy (previous command running)",
           0x82: "not allowed while drive busy", 0x92: "not allowed now", 0x94: "sync ($8E) expected",
           0x8A: "not allowed / failed", 0x80: "serial error", 0x84: "serial error", 0x86: "serial error",
           0x8F: "serial error"}
 # reading these has side effects (SCI/timer flags, ASIC registers): refused unless --force
-UNSAFE = [(0x0000, 0x005F), (0x0800, 0x08FF)]
-IMAGE = os.path.join(os.path.dirname(__file__), "..", "data", "firmware", "TDC4100_rev07-08_SN41413055_rbid6.bin")
+REGS = (0x0000, 0x005F)
+FWDIR = os.path.join(os.path.dirname(__file__), "..", "data", "firmware")
 
 
 class Port:
@@ -62,6 +65,8 @@ class Port:
             pass
         self.log = log
         self.recovered = 0
+        self._prof = None
+        self.rev = None
         time.sleep(0.1)
         self.s.reset_input_buffer()
 
@@ -116,6 +121,21 @@ class Port:
     def unlock(self):
         return self.command(0x8E, KEY, 1)
 
+    @property
+    def prof(self):
+        """Address profile of the drive's firmware (read once from the image header; port must be unlocked)."""
+        if self._prof is None:
+            self.rev, self._prof = drive_profiles.detect(self)
+        return self._prof
+
+    def unsafe(self):
+        """Registers and the ASIC: reads there have side effects. Before the revision is known, every
+        profile's ASIC range counts."""
+        try:
+            return [REGS, self.prof["asic"]]
+        except (IOError, KeyError):
+            return [REGS] + [pr["asic"] for pr in drive_profiles.PROFILES.values()]
+
     def call(self, addr, bank, a=0, b=0, x=0, y=0, timeout=10.0):
         """$D7: JSR addr in `bank` with registers set; runs in the main loop (deferred). Returns the reply
         after the ack: 00, 8 register bytes, 1 byte."""
@@ -156,23 +176,32 @@ def s16(v):
 
 
 def head_status(p, quiet=False):
-    off, last, unit = s16(p.peek16(0x3711)), p.peek(0x3713), p.peek(0x3714)
-    step, target, track = p.peek16(0x2009), p.peek16(0x36FF), p.peek(0x0066)
-    flags = {f"${a:04X}": p.peek(a) for a in (0x0064, 0x0068, 0x007E)}
-    tab = p.peek16(0x3719 + 2 * track)
+    a = p.prof
+    off, last, unit = s16(p.peek16(a["head_offset"])), p.peek(a["last_track"]), p.peek(a["offset_unit"])
+    step, target, track = p.peek16(a["stepper"]), p.peek16(a["stepper_target"]), p.peek(a["track"])
+    flags = {k: p.peek(a["flags_" + k]) for k in ("adj", "remap", "head")}
+    tab = p.peek16(a["track_table"] + 2 * track)
     want = (tab + off) & 0xFFFF
     want = (want >> 4) + ((want >> 3) & 1)
     st = {"offset_16ths": off, "offset_units": (off / unit if unit else None), "unit_16ths": unit, "last_track": last,
           "track": track, "table": tab, "stepper": step, "target": target, "expected": want, "flags": flags}
     if not quiet:
         print(f"track {track} (last track index {last}), stepper at {step} (target {target})")
-        print(f"head offset $3711 = {off} sixteenths = {off / 16:+.2f} steps"
-              + (f" = {off / unit:+.1f} units" if unit else "") + f"; one unit ($3714) = {unit}/16 = {unit / 16:.2f} steps")
+        print(f"head offset = {off} sixteenths = {off / 16:+.2f} steps"
+              + (f" = {off / unit:+.1f} units" if unit else "") + f"; one unit = {unit}/16 = {unit / 16:.2f} steps")
         print(f"table[{track}] = {tab} -> track centre at step {round(tab / 16)}; with the offset: step {want}")
-        nb = [p.peek16(0x3719 + 2 * t) for t in range(min(last + 1, 30))]
+        nb = [p.peek16(a["track_table"] + 2 * t) for t in range(min(last + 1, 30))]
         print("track centres (steps): " + " ".join(f"{t}:{v / 16:.0f}" for t, v in enumerate(nb)))
-        print("flags " + " ".join(f"{k}={v:02X}" for k, v in flags.items()))
+        print("flags " + " ".join(f"{k} ${a['flags_' + k]:04X}={v:02X}" for k, v in flags.items()))
     return st
+
+
+def odd_flags(f):
+    """Only these bits change the seek path (07:08 $7ACF/$7B5A, 09:38 $80CE/$8167): adj b0/b3 table
+    adjustment, head b1 write-head offset, remap b7 track remap; adj b2 (04) is set once a cartridge is
+    identified and is not tested there."""
+    return {k: v for k, v, m in (("adj", f["adj"], 0x09), ("head", f["head"], 0x02), ("remap", f["remap"], 0x80))
+            if v & m}
 
 
 def head(p, a):
@@ -183,11 +212,7 @@ def head(p, a):
     if not a.yes:
         sys.exit("this moves the head stepper (tape must be stopped): add --yes")
     before = head_status(p, quiet=True)
-    f = before["flags"]
-    # only these bits change the seek path in $7ACF/$7B5A ($64 b0/b3 table adjustment, $7E b1 write-head
-    # offset, $68 b7 track remap); b2 (04) is set once a cartridge is identified and is not tested there
-    odd = {k: v for k, v, m in (("$0064", f["$0064"], 0x09), ("$007E", f["$007E"], 0x02),
-                                ("$0068", f["$0068"], 0x80)) if v & m}
+    odd = odd_flags(before["flags"])
     if odd:
         sys.exit(f"drive flags change the seek path ({odd}) - not moving the head; send this output")
     if sub == "offset":
@@ -199,14 +224,14 @@ def head(p, a):
             sys.exit(f"offset must be -{lim}..{lim} units" + ("" if a.wide else
                      " (the firmware's own retry range for this format; --wide allows +/-9 on a tape with no data "
                      "on the neighbouring tracks)"))
-        r1 = p.call(0x7A59, 1, a=n & 0xFF)            # set $3711 = n * $3714
-        r2 = p.call(0x7ACF, 1, a=before["track"])     # re-seek the current track with the offset applied
+        r1 = p.call(p.prof["set_offset"], 1, a=n & 0xFF)       # head offset = n * unit
+        r2 = p.call(p.prof["seek"], 1, a=before["track"])      # re-seek the current track with the offset applied
         print(f"set offset reply {r1.hex(' ') or '(nothing)'}; seek reply {r2.hex(' ') or '(nothing)'}")
     elif sub == "seek":
         t = int(a.args[1])
         if not 0 <= t <= before["last_track"]:
             sys.exit(f"track must be 0..{before['last_track']}")
-        r2 = p.call(0x7ACF, 1, a=t)
+        r2 = p.call(p.prof["seek"], 1, a=t)
         print(f"seek reply {r2.hex(' ') or '(nothing)'}")
     else:
         sys.exit("head status | head offset N --yes | head seek TRACK --yes")
@@ -216,8 +241,10 @@ def head(p, a):
           + ("OK" if after["stepper"] == after["expected"] else "MISMATCH - stop here and send this output"))
 
 
-def check_addr(a, force):
-    for lo, hi in UNSAFE:
+def check_addr(p, a, force):
+    if force:
+        return
+    for lo, hi in p.unsafe():
         if lo <= a <= hi and not force:
             sys.exit(f"${a:04X} is in ${lo:04X}-${hi:04X} (registers / ASIC): reading may disturb the drive; --force to override")
 
@@ -255,7 +282,7 @@ def main():
         n = int(a.args[1]) if len(a.args) > 1 else 1
         out = []
         for i in range(n):
-            check_addr(addr + i, a.force)
+            check_addr(p, addr + i, a.force)
             out.append(p.peek(addr + i, a.bank))
         print(f"${addr:04X}: " + " ".join(f"{b:02X}" for b in out))
         return
@@ -264,7 +291,7 @@ def main():
         buf = bytearray()
         t0 = time.time()
         for i in range(n):
-            check_addr(addr + i, a.force)
+            check_addr(p, addr + i, a.force)
             buf.append(p.peek(addr + i, a.bank))
             if i % 256 == 255:
                 print(f"\r{i + 1}/{n} bytes, {(i + 1) / (time.time() - t0):.0f} B/s", end="", file=sys.stderr)
@@ -277,18 +304,19 @@ def main():
     if a.cmd == "speed":
         # $2880 = speed index the next motor start uses (bank 1 $7444); $205E = this cartridge's read speed.
         # `speed` shows both; `speed fix --yes` writes $205E into $2880 (service poke $C0: lo, hi, data).
-        fmt, cur = p.peek(0x205E), p.peek(0x2880)
-        print(f"read speed for this cartridge ($205E) = {fmt}, next start will use ($2880) = {cur}")
+        sf, sn = p.prof["speed_fmt"], p.prof["speed_now"]
+        fmt, cur = p.peek(sf), p.peek(sn)
+        print(f"read speed for this cartridge (${sf:04X}) = {fmt}, next start will use (${sn:04X}) = {cur}")
         if a.args and a.args[0] == "fix":
             if cur == fmt:
                 print("already equal - nothing to do"); return
             if not (1 <= fmt <= 6):
-                sys.exit(f"$205E = {fmt} is not a valid speed index (1..6) - not writing")
+                sys.exit(f"${sf:04X} = {fmt} is not a valid speed index (1..6) - not writing")
             if not a.yes:
-                sys.exit("this writes drive RAM ($2880): add --yes")
-            r = p.command(0xC0, bytes([0x80, 0x28, fmt]), 1)
-            now = p.peek(0x2880)
-            print(f"poke reply {r.hex() or '(nothing)'}; $2880 now {now}")
+                sys.exit(f"this writes drive RAM (${sn:04X}): add --yes")
+            r = p.command(0xC0, bytes([sn & 0xFF, sn >> 8, fmt]), 1)
+            now = p.peek(sn)
+            print(f"poke reply {r.hex() or '(nothing)'}; ${sn:04X} now {now}")
         return
     if a.cmd == "motion" and a.args and a.args[0] == "run":
         # motion run DIRECTION SECONDS GOFILE: open the port now, release it while waiting for GOFILE
@@ -341,9 +369,13 @@ def main():
         print(f"{a.args[0]}: reply {r.hex() or '(nothing)'} {STATUS.get(r[0], '') if r else ''}")
         return
     if a.cmd == "verify":
-        img = open(a.args[0] if a.args else IMAGE, "rb").read()
+        if not a.args and not p.prof["image"]:
+            sys.exit(f"no reference image for {p.prof['name']}: give one as an argument")
+        img = open(a.args[0] if a.args else os.path.join(FWDIR, p.prof["image"]), "rb").read()
         # a few fixed flash locations in each bank: reset vector, dispatcher tables, unlock key
-        spots = [(0, 0xFFFE, 2), (1, 0xFFFE, 2), (1, 0x1F05, 24), (1, 0x5D7F, 8), (0, 0x410C, 8)]
+        spots = [(0, 0xFFFE, 2), (1, 0xFFFE, 2), (0, 0x4000, 32), (1, 0x4000, 32)]
+        if p.rev == "=07:08":
+            spots += [(1, 0x1F05, 24), (1, 0x5D7F, 8), (0, 0x410C, 8)]
         bad = 0
         for bank, addr, n in spots:
             got = bytes(p.peek(addr + i, bank) for i in range(n))

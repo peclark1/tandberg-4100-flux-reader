@@ -52,30 +52,41 @@ def test_offset_choices():
     assert offset_label(-1, {}) == "-1 step"
 
 
-class FakePort:
-    """Just enough of the firmware: $3711 offset, $3714 unit, table, $2009/$36FF stepper, $0066 track."""
+def _prof(rev="=07:08"):
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import drive_profiles
+    return drive_profiles.PROFILES[rev]
 
-    def __init__(self):
-        self.mem = {0x3713: 14, 0x3714: 38, 0x0066: 0, 0x0064: 4, 0x0068: 4, 0x007E: 4}
+
+class FakePort:
+    """Just enough of the firmware: head offset, unit, table, stepper/target, current track - at the addresses
+    of the given firmware profile (07:08 TDC 4100 by default)."""
+
+    def __init__(self, rev="=07:08"):
+        self.prof = a = _prof(rev)
+        self.mem = {a["last_track"]: 14, a["offset_unit"]: 38, a["track"]: 0, a["flags_adj"]: 4,
+                    a["flags_remap"]: 4, a["flags_head"]: 4}
         self.off, self.step = 0, 1733
         self.table0 = 27728
         self.calls = []
 
-    def peek(self, a):
-        w = {0x3711: self.off & 0xFFFF, 0x2009: self.step, 0x36FF: self.step, 0x3719: self.table0}
+    def peek(self, addr):
+        a = self.prof
+        w = {a["head_offset"]: self.off & 0xFFFF, a["stepper"]: self.step, a["stepper_target"]: self.step,
+             a["track_table"]: self.table0}
         for base, v in w.items():
-            if a in (base, base + 1):
-                return (v >> 8) if a == base else (v & 0xFF)
-        return self.mem.get(a, 0)
+            if addr in (base, base + 1):
+                return (v >> 8) if addr == base else (v & 0xFF)
+        return self.mem.get(addr, 0)
 
     def peek16(self, a):
         return (self.peek(a) << 8) | self.peek(a + 1)
 
     def call(self, addr, bank, a=0, **k):
         self.calls.append((addr, a))
-        if addr == 0x7A59:
-            self.off = (a - 256 if a & 0x80 else a) * self.mem[0x3714]
-        elif addr == 0x7ACF:
+        if addr == self.prof["set_offset"]:
+            self.off = (a - 256 if a & 0x80 else a) * self.mem[self.prof["offset_unit"]]
+        elif addr == self.prof["seek"]:
             w = (self.table0 + self.off) & 0xFFFF
             self.step = (w >> 4) + ((w >> 3) & 1)
         return b"\x00" * 10
@@ -85,6 +96,7 @@ def real(port):
     from qicrecover.real import RealDrive
     d = RealDrive()
     d.p = port
+    d.a = port.prof
     return d
 
 
@@ -106,6 +118,16 @@ def test_real_drive_offset_moves_and_returns():
     assert p.calls[-1] == (0x7ACF, 1)
 
 
+def test_slr5_profile_uses_its_own_routines():
+    """SLR5 09:38: same seek/offset code as 07:08, moved (bank 1 $80CE / $8058, offset at $35B5)."""
+    p = FakePort("=09:38")
+    d = real(p)
+    d.seek_track(0, 4)
+    assert p.calls == [(0x8058, 4), (0x80CE, 0)] and p.step == 1743
+    d.seek_track(0)
+    assert p.step == 1733 and p.off == 0
+
+
 def test_real_drive_refuses():
     import pytest
     from qicrecover.drive import DriveError
@@ -118,7 +140,7 @@ def test_real_drive_refuses():
     with pytest.raises(DriveError):
         d.seek_track(0, 2)
     d.direction = None
-    p.mem[0x007E] = 0x06                  # write-head offset flag set: seek path differs
+    p.mem[p.prof["flags_head"]] = 0x06    # write-head offset flag set: seek path differs
     with pytest.raises(DriveError):
         d.seek_track(0, 2)
     assert p.calls == []
@@ -149,9 +171,9 @@ class MotionPort(FakePort):
         return b"\x00"
 
     def peek(self, a):
-        from qicrecover.real import POS_ADDR
-        if POS_ADDR <= a < POS_ADDR + 4:
-            return (self.counter() >> (8 * (3 - (a - POS_ADDR)))) & 0xFF
+        pos = self.prof["pos"]
+        if pos <= a < pos + 4:
+            return (self.counter() >> (8 * (3 - (a - pos)))) & 0xFF
         return super().peek(a)
 
 
@@ -206,8 +228,8 @@ def test_start_into_the_end_is_a_zero_length_motion():
 
 
 def test_torn_counter_read_is_rejected():
-    from qicrecover.real import POS_ADDR
     d = real(FakePort())
+    POS_ADDR = d.a["pos"]
     seq = iter([2678, 2561, 2683])        # the middle read tore (2026-12-14 counter_watch line 26)
     d._peek32_once = lambda a: next(seq)
     assert d._peek32(POS_ADDR) == 2678
@@ -384,12 +406,12 @@ def test_prime_refuses_a_cartridge_that_is_not_write_protected():
 def test_prime_sets_the_start_speed_when_the_drive_read_fails():
     """2026-12-27: QIC-120 at speed index 6; the one-block read failed (EIO) and $2880 stayed 5."""
     from types import SimpleNamespace as NS
-    from qicrecover.real import SPEED_FMT, SPEED_NOW
+    SPEED_FMT, SPEED_NOW = _prof()["speed_fmt"], _prof()["speed_now"]
 
     class P(FakePort):
         def command(self, cmd, args, n):
             assert cmd == 0xC0 and args[:2] == bytes([0x80, 0x28])     # poke $2880 only
-            self.mem[0x2880] = args[2]
+            self.mem[SPEED_NOW] = args[2]
             return b"\x00"
     p = P()
     p.mem[SPEED_FMT], p.mem[SPEED_NOW] = 6, 5
