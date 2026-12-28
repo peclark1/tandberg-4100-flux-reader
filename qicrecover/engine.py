@@ -105,6 +105,8 @@ class Engine:
         self.track_top = {}           # track -> highest good tape block number seen on it
         self.track_cal = {}           # track -> counter reference relative to BOT (real drive), across sessions
         self.fingerprint = None       # hash of the first tape blocks: identifies the cartridge (set by export)
+        self.pos_profile = []         # [[nominal position, counter - nominal]] along the tape, from the first
+                                      # surveyed track (see _learn_profile)
         self.state = "new"
         self.action = None
         self.stop_flag = threading.Event()
@@ -160,6 +162,7 @@ class Engine:
                 "track_top": {str(k): v for k, v in self.track_top.items()},
                 "track_cal": {str(k): v for k, v in self.track_cal.items()},
                 "fingerprint": self.fingerprint,
+                "pos_profile": self.pos_profile,
                 "regions": [asdict(r) for r in self.regions]}
         with open(os.path.join(self.dir, "project.json"), "w") as f:
             json.dump(meta, f, indent=1)
@@ -183,6 +186,7 @@ class Engine:
         self.track_top = {int(k): v for k, v in (meta.get("track_top") or {}).items()}
         self.track_cal = {int(k): v for k, v in (meta.get("track_cal") or {}).items()}
         self.fingerprint = meta.get("fingerprint")
+        self.pos_profile = meta.get("pos_profile") or []
         self.regions = [Region(**r) for r in meta.get("regions", [])]
         for (track, addr, ok, bad, src) in self.db.execute("select track, addr, ok, bad, source from readings"):
             self._merge(track, addr, bool(ok), json.loads(bad), src)
@@ -204,6 +208,11 @@ class Engine:
                 "on r.pass_id = p.id where p.kind = 'survey' and r.ok = 1 "
                 "and coalesce(r.counter, r.pos) is not null order by r.rowid"):
             self.seen_at.setdefault((track, addr), ctr)
+        if self.cart and not self.pos_profile:
+            for t in sorted(self.track_done):
+                pts = [(a, c) for (tr, a), c in self.seen_at.items() if tr == t]
+                if self._learn_profile(t, pts):
+                    break
         if self.cart and all(t in self.track_done or t in self.track_blank for t in range(self.cart.tracks)):
             # the survey can be finished outside the app (tools/redecode_pass.py --end-of-data): the map is
             # then built here. Also covers bad blocks that no region holds yet (2026-12-27: "no damaged blocks"
@@ -393,6 +402,9 @@ class Engine:
                     self._pass("position", t, back, None, None, reason=f"wind to the start of track {t}")
                 self.ctx = {"kind": "survey"}
                 n = self._pass("survey", t, d, start=None, end=None, reason=f"survey track {t}")
+                if not self.pos_profile:
+                    self._learn_profile(t, [(r.addr, getattr(r, "counter", float("nan")))
+                                            for r in self.last_readings if r.ok])
                 self._learn_size()
                 self._mark_missing(t)
                 self._drop_doubtful(t)
@@ -536,10 +548,10 @@ class Engine:
                 break
         if lo and hi:
             return lo[1] + (hi[1] - lo[1]) * (a - lo[0]) / (hi[0] - lo[0])
-        nom = self.cart.block_position(t, a)
+        nom = self._layout(t, a)
         if lo or hi:
             n = lo or hi
-            return n[1] + nom - self.cart.block_position(t, n[0])
+            return n[1] + nom - self._layout(t, n[0])
         return nom
 
     def _region(self, t, addrs, idx, old):
@@ -1178,6 +1190,51 @@ class Engine:
             left -= step
         self.emit({"event": "rest", "seconds_left": 0})
 
+    def _learn_profile(self, track, pts):
+        """How far the counter strays from the even block layout along the tape. On 2026-12-27 a second
+        cartridge's track 0 ran up to +2,070 counts off the nominal positions two-thirds of the way along and back
+        to 0 at EOT - a tape-speed profile (pack radius / belt drive), not slip: the same place on the tape is
+        off by the same amount on every pass. Learned once, from the first full surveyed track, as the median
+        residual in 32 stretches of tape; tracks the survey has not seen yet are checked against it."""
+        pts = [(a, c) for a, c in pts if not math.isnan(c)]
+        if len(pts) < 1000:
+            return False
+        L = self.cart.track_length
+        xs = [self.cart.block_position(track, a) for a, _ in pts]
+        if max(xs) - min(xs) < 0.8 * (L - self.cart.lead_in):
+            return False                                # not a whole track
+        bins = {}
+        for (a, c), x in zip(pts, xs):
+            bins.setdefault(min(31, max(0, int(x / L * 32))), []).append((x, c - x))
+        prof = []
+        for k in sorted(bins):
+            v = sorted(r for _, r in bins[k])
+            if len(v) >= 20:
+                prof.append([round(sorted(x for x, _ in bins[k])[len(v) // 2], 1), round(v[len(v) // 2], 1)])
+        if len(prof) < 8:
+            return False
+        self.pos_profile = prof
+        span = max(r for _, r in prof) - min(r for _, r in prof)
+        self.log(f"track {track}: the counter strays up to {span:.0f} counts from the even block layout along the "
+                 "tape (tape-speed profile); later tracks are checked against this shape")
+        self._save()
+        return True
+
+    def _layout(self, track, a):
+        """Expected counter position of block a: the nominal layout plus the learned tape-speed profile."""
+        x = self.cart.block_position(track, a)
+        pr = self.pos_profile
+        if not pr:
+            return x
+        if x <= pr[0][0]:
+            return x + pr[0][1]
+        if x >= pr[-1][0]:
+            return x + pr[-1][1]
+        for (x0, r0), (x1, r1) in zip(pr, pr[1:]):
+            if x0 <= x <= x1:
+                return x + r0 + (r1 - r0) * (x - x0) / (x1 - x0)
+        return x
+
     def _follow_survey_frame(self, rds, track):
         """Keep this session's counter positions in the survey's frame. Re-reads are aimed at where the survey
         saw the blocks (seen_at); if the counter reference for the track differs from the survey session's,
@@ -1212,7 +1269,10 @@ class Engine:
         if len(seen) >= 20:
             pts, ref, basis = seen, (lambda a: self.seen_at[(track, a)]), "where the survey saw them"
         else:
-            ref, basis = (lambda a: self.cart.block_position(track, a)), "the nominal layout"
+            if self.pos_profile:
+                ref, basis = (lambda a: self._layout(track, a)), "the layout learned from the first track"
+            else:
+                ref, basis = (lambda a: self.cart.block_position(track, a)), "the nominal layout"
         res = [c - ref(a) for a, c in pts]
         k = max(3, min(10, len(res) // 5))
         med = lambda v: sorted(v)[len(v) // 2]

@@ -1,4 +1,5 @@
 """Engine + simulator: survey, map, plan, re-read, and the interlocks."""
+import math
 import os
 import sys
 import tempfile
@@ -290,3 +291,29 @@ def test_cartridge_size_grows_to_what_the_tape_shows():
     e._merge(0, n0 + 500, True, [], "flux")
     assert e._learn_size(ended_at_eot=e.cart.track_length + 3600)
     assert e.cart.blocks_per_track == n0 + 501
+
+
+def test_tape_speed_profile_is_not_slip():
+    """2026-12-27: track 0 ran up to +2,070 counts off the even layout mid-tape and back at EOT."""
+    from qicrecover.drive import Reading
+    d, e = make()
+    e.setup(True)
+    e.seen_at.clear()
+    c = e.cart
+    L = c.track_length
+
+    def bump(x):                                    # a smooth hump, 0 at both ends (this short simulated tape)
+        return 0.15 * L * math.sin(math.pi * min(max(x / L, 0), 1))
+
+    def rd(track, a):
+        x = c.block_position(track, a)
+        return Reading(track=track, addr=a, position=0, ok=True, bad_bytes=[], source="flux", quality=30.0,
+                       counter=x + bump(x))
+    n = c.blocks_per_track
+    assert e._learn_profile(0, [(a, rd(0, a).counter) for a in range(n)])
+    part = [rd(1, a) for a in range(n // 2, n)]      # half of track 1: from the hump's top to BOT
+    e._slip_check(part, 1)                           # no Interlock: the profile explains it
+    e.pos_profile = []
+    e.spacing_learned = True
+    with pytest.raises(Interlock):
+        e._slip_check(part, 1)
