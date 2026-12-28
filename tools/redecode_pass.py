@@ -14,6 +14,8 @@ along; this recovers it without moving the tape. Counter values are kept for blo
     ... --relearn-spacing PASS_ID  set the cartridge's counts per block from that survey pass's own blocks
                                  (2026-12-27: a resumed Setup put back the nominal spacing, so track 1 raised a
                                  false slip stop of 2.75%)
+    ... --rebase TRACK           re-anchor TRACK's block numbering to where the previous track ended (its
+                                 readings are renumbered; the map and plan are rebuilt on the next start)
     ... --end-of-data TRACK      record every track after TRACK as blank (the recording ends on TRACK), so the
                                  survey is complete without passes over empty tape
     ... --mark-surveyed TRACK    also record TRACK as surveyed and clear a slip stop raised by that pass's own
@@ -54,7 +56,7 @@ def main():
         mark = int(args[i + 1])
         del args[i:i + 2]
     opt = {}
-    for flag in ("--headers", "--forget-track", "--relearn-spacing", "--end-of-data"):
+    for flag in ("--headers", "--forget-track", "--relearn-spacing", "--end-of-data", "--rebase"):
         if flag in args:
             i = args.index(flag)
             opt[flag] = int(args[i + 1])
@@ -70,6 +72,25 @@ def main():
     pj = os.path.join(proj, "project.json")
     base = {int(k): v for k, v in (meta.get("track_base") or {}).items()}
     top = {int(k): v for k, v in (meta.get("track_top") or {}).items()}
+    if "--rebase" in opt:
+        t = opt["--rebase"]
+        tb, tt = meta.get("track_base") or {}, meta.get("track_top") or {}
+        if str(t) not in tb or str(t - 1) not in tt:
+            sys.exit(f"track {t}: no numbering recorded, or track {t - 1}'s end unknown")
+        old_b, new_b = tb[str(t)], tt[str(t - 1)]
+        d = old_b - new_b                      # per-track number = tape number - base
+        with db:
+            n = db.execute("update readings set addr = addr + ? where track = ?", (d, t)).rowcount
+        tb[str(t)] = new_b
+        meta["track_base"] = tb
+        hi = db.execute("select max(addr) from readings where ok = 1").fetchone()[0]
+        if hi is not None:
+            meta["cartridge"]["blocks_per_track"] = int(hi) + 1
+        meta["regions"], meta["plan"] = [], []
+        json.dump(meta, open(pj, "w"), indent=1)
+        print(f"track {t}: base {old_b} -> {new_b} (track {t - 1} ended at tape block {new_b}); {n} readings "
+              f"renumbered by {d:+d}; blocks per track now {meta['cartridge']['blocks_per_track']}")
+        return
     if "--forget-track" in opt:
         t = opt["--forget-track"]
         with db:

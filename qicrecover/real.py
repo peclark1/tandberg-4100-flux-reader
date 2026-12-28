@@ -74,11 +74,19 @@ def index_blocks(blocks, track, base, top=None, from_start=False):
         if track == 0:
             base[0] = 0
         elif from_start and ref:
-            base[track] = min(b.addr for b in ref) - 1
+            lowest = min(b.addr for b in ref) - 1
             prev = top.get(track - 1)
-            if prev is not None and prev != base[track]:
-                notes.append(f"track {track} starts at tape block {base[track] + 1}; track {track - 1} ended at "
-                             f"{prev} as far as read")
+            if prev is not None and abs(lowest - prev) > 64:
+                # 2026-12-27: a track's numbering came out ~8,000 below where the previous track ended (a stray
+                # low-numbered block, or a dropout at the start): the previous track's end is the better anchor
+                base[track] = prev
+                notes.append(f"track {track}: lowest good block {lowest + 1} does not follow track {track - 1}'s "
+                             f"last block {prev} - numbering anchored to track {track - 1}")
+            else:
+                base[track] = lowest
+                if prev is not None and prev != lowest:
+                    notes.append(f"track {track} starts at tape block {lowest + 1}; track {track - 1} ended at "
+                                 f"{prev} as far as read")
         elif top.get(track - 1) is not None:
             base[track] = top[track - 1]
         else:
