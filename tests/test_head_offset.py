@@ -421,3 +421,14 @@ def test_prime_sets_the_start_speed_when_the_drive_read_fails():
     note = d.prime()
     assert p.mem[SPEED_NOW] == 6
     assert "prime read failed" in note and "start speed was set to this cartridge's 6" in note
+
+
+def test_motion_commands_restore_the_port_timeout():
+    """A peek after a motion command must use the normal timeout, not the 15 s the motion reply may take."""
+    p = MotionPort(run_s=1)
+    p.s.timeout = 0.5
+    d = real(p)
+    d.move("forward")
+    assert p.s.timeout == 0.5
+    d.stop()
+    assert p.s.timeout == 0.5

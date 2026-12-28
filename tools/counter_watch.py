@@ -67,7 +67,8 @@ def run(d, direction, seconds, out, stop_at=None):
         d.stop_capture()
     raw, ms_c, ms_s, st = poll(d)
     print(f"   stopped: counter {raw}, " + " ".join(f"{k}={v:02x}" for k, v in st.items()))
-    print(f"   capture {path}: {os.path.getsize(path) / 1e6:.0f} MB")
+    print(f"   capture {path}: {os.path.getsize(path) / 1e6:.0f} MB"
+          + (f"; serial errors recovered so far: {d.p.recovered}" if getattr(d.p, "recovered", 0) else ""))
     return raw0, rows
 
 

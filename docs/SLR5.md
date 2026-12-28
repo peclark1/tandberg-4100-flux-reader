@@ -101,9 +101,18 @@ CLI default, finds the blocks but no CRC-good ones): bit cell 825.6 ns (100.9 % 
 2,433 CRC-good (75 by the tracking-PLL retry), 2,081 unique, 0 bad. **All 2,000 blocks the drive returned over
 SCSI are byte-identical to the flux decode.**
 
+## Service-port motion and the counter (2026-12-28, `tools/counter_watch.py --seconds 6`)
+
+Prime: counter at BOT −119 (the 4100's BOT_POS is −120). Forward (`$40`) and reverse (`$41`) both answered `00`
+after ~340 ms; the counter `$28B9` rose and fell by ~147 per 0.25 s = **~588 counts/s**, the 4100's rate, every
+poll; 6 s forward then reverse brought it back past the start and the drive stopped by itself at BOT (−118).
+`$007D` = 12h moving forward, 02h in reverse (bit 4 = direction). Peeks answer in ~32 ms while moving.
+One counter peek after the BOT stop took 30.5 s: the motion command had left the port timeout at 15 s, so a
+missed reply waited 15 s before the BREAK recovery. Fixed in `RealDrive` (timeout restored after `$40`-`$42`).
+
 ## Still to check on the drive
 
 1. ~~Pins 5/7 carry the same signals~~ (yes). ~~QIC-120 speed index~~ (12). ~~Head status~~ (works).
-2. Service-port motion (`$40`/`$41`/`$42`) and counter `$28B9` during motion: `tools/counter_watch.py`.
+2. ~~Service-port motion and counter~~ (works, 588 counts/s). Why a peek went unanswered at BOT.
 3. Head offset and track seeks (`svcport.py head offset/seek`), reverse tracks.
 4. A QIC-150 cartridge (speed index, last track 17).

@@ -522,8 +522,7 @@ class RealDrive(DriveBackend):
             self.direction = None
             return
         code = 0x40 if direction == FORWARD else 0x41
-        self.p.s.timeout = 15
-        r = self.p.xfer(bytes([code]), 1)
+        r = self._slow_xfer(code)
         if r != b"\x00":
             self.stop()
             raise DriveError(f"motion command refused (reply {r.hex() or 'none'})")
@@ -542,9 +541,19 @@ class RealDrive(DriveBackend):
             if self.direction is not None and self.sig is not None:
                 self._last = (0.0, None)
                 self._raw()               # last at-speed sample: the stop below gives no readings until halted
-            self.p.s.timeout = 15
-            self.p.xfer(b"\x42", 1)
+            self._slow_xfer(0x42)
         self.direction = None
+
+    def _slow_xfer(self, code):
+        """Motion commands run deferred and answer once the tape is at speed / stopped: up to 15 s. The port's
+        normal 0.5 s timeout is put back afterwards - 2026-12-28 (SLR5) a counter peek left at 15 s took
+        30.5 s at BOT instead of recovering in about a second."""
+        old = self.p.s.timeout
+        self.p.s.timeout = 15
+        try:
+            return self.p.xfer(bytes([code]), 1)
+        finally:
+            self.p.s.timeout = old
 
     def sleep(self, seconds):
         time.sleep(seconds)
