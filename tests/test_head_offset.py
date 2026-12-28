@@ -68,12 +68,15 @@ class FakePort:
                     a["flags_remap"]: 4, a["flags_head"]: 4}
         self.off, self.step = 0, 1733
         self.table0 = 27728
+        self.tables = {}                  # track -> table entry (else table0)
         self.calls = []
 
     def peek(self, addr):
         a = self.prof
         w = {a["head_offset"]: self.off & 0xFFFF, a["stepper"]: self.step, a["stepper_target"]: self.step,
              a["track_table"]: self.table0}
+        for t in range(30):
+            w[a["track_table"] + 2 * t] = self.tables.get(t, self.table0)
         for base, v in w.items():
             if addr in (base, base + 1):
                 return (v >> 8) if addr == base else (v & 0xFF)
@@ -87,8 +90,13 @@ class FakePort:
         if addr == self.prof["set_offset"]:
             self.off = (a - 256 if a & 0x80 else a) * self.mem[self.prof["offset_unit"]]
         elif addr == self.prof["seek"]:
-            w = (self.table0 + self.off) & 0xFFFF
+            pr = self.prof
+            adj = 0
+            if pr["seek_adjust"] and self.mem[pr["flags_head"]] & 4 and not self.mem[pr["flags_adj"]] & 3:
+                adj = pr["seek_adjust"] * (1 if a % 2 == 0 else -1)
+            w = (self.tables.get(a, self.table0) + self.off + adj) & 0xFFFF
             self.step = (w >> 4) + ((w >> 3) & 1)
+            self.mem[pr["track"]] = a
         return b"\x00" * 10
 
 
@@ -122,10 +130,16 @@ def test_slr5_profile_uses_its_own_routines():
     """SLR5 09:38: same seek/offset code as 07:08, moved (bank 1 $80CE / $8058, offset at $35B5)."""
     p = FakePort("=09:38")
     d = real(p)
+    p.table0, p.tables = 27977, {1: 27273}     # the scratch tape's QIC-120 table on the SLR5, 2026-12-28
+    p.step = 2341
     d.seek_track(0, 4)
-    assert p.calls == [(0x8058, 4), (0x80CE, 0)] and p.step == 1743
+    assert p.calls == [(0x8058, 4), (0x80CE, 0)] and p.step == 1754      # seen on the drive
+    d.seek_track(0, -4)
+    assert p.step == 1735
     d.seek_track(0)
-    assert p.step == 1733 and p.off == 0
+    assert p.step == 1744 and p.off == 0
+    d.seek_track(1)
+    assert p.step == 1709
 
 
 def test_real_drive_refuses():

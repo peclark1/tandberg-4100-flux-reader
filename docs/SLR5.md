@@ -70,8 +70,12 @@ are still there - never send them.
 | tape position counter (32-bit) | `$3563` | `$28B9` |
 | speed for next start / cartridge read speed | `$2880` / `$205E` | `$28BE` / `$2060` |
 
-The 09:38 seek adds ±73 sixteenths on the write-head path (`$7E` bit 1) depending on the track's parity; the
-read path is the 07:08 one. These are in `tools/drive_profiles.py`; `svcport.py` and `qicrecover/real.py`
+The 09:38 seek also differs on the read path: the adjustment routine (`$8393`, 07:08's `$7CDD`) is called
+whenever `$7E` bit 0 is clear, with no `$63` bit 0 gate. With `$7E` bit 2 set and `$63` bits 0/1 clear (a
+loaded QIC-120 cartridge) it puts **even tracks 73/16 steps (~4.6) below and odd tracks 73/16 above the table
+value**. Confirmed on the drive (head moves, 2026-12-28): track 0 table 27977 → stepper 1744, +4 units → 1754,
+−4 → 1735, track 1 table 27273 → 1709 - all exactly the table + offset ∓ 73 rounding. `svcport.head_status`
+models this (`seek_adjust` in the profile); other flag combinations are refused. These are in `tools/drive_profiles.py`; `svcport.py` and `qicrecover/real.py`
 pick the profile from the revision at `$4011` (bank 0) after unlocking, and refuse an unknown revision.
 
 ## First service-port look with a cartridge (QIC-150 scratch tape, 2026-12-28)
@@ -114,5 +118,5 @@ missed reply waited 15 s before the BREAK recovery. Fixed in `RealDrive` (timeou
 
 1. ~~Pins 5/7 carry the same signals~~ (yes). ~~QIC-120 speed index~~ (12). ~~Head status~~ (works).
 2. ~~Service-port motion and counter~~ (works, 588 counts/s). Why a peek went unanswered at BOT.
-3. Head offset and track seeks (`svcport.py head offset/seek`), reverse tracks.
+3. ~~Head offset and track seeks~~ (work; ∓73/16 read-path adjustment by track parity). Reverse tracks.
 4. A QIC-150 cartridge (speed index, last track 17).

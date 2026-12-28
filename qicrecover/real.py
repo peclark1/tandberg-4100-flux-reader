@@ -345,7 +345,7 @@ class RealDrive(DriveBackend):
                 st["stepper"] == st["expected"]:
             self.head_offset, self.cur_track = offset, track
             return                                          # already there
-        odd = svcport.odd_flags(st["flags"])
+        odd = svcport.odd_flags(st["flags"], self.a)
         if odd:
             raise DriveError(f"drive flags change the seek path ({odd}); head not moved")
         self.p.call(self.a["set_offset"], 1, a=offset & 0xFF)   # head offset = offset * unit

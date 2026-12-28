@@ -181,27 +181,31 @@ def head_status(p, quiet=False):
     step, target, track = p.peek16(a["stepper"]), p.peek16(a["stepper_target"]), p.peek(a["track"])
     flags = {k: p.peek(a["flags_" + k]) for k in ("adj", "remap", "head")}
     tab = p.peek16(a["track_table"] + 2 * track)
-    want = (tab + off) & 0xFFFF
+    adj = 0
+    if a["seek_adjust"] and flags["head"] & 0x04 and not flags["adj"] & 0x03:
+        adj = a["seek_adjust"] * (1 if track % 2 == 0 else -1)
+    want = (tab + off + adj) & 0xFFFF
     want = (want >> 4) + ((want >> 3) & 1)
     st = {"offset_16ths": off, "offset_units": (off / unit if unit else None), "unit_16ths": unit, "last_track": last,
-          "track": track, "table": tab, "stepper": step, "target": target, "expected": want, "flags": flags}
+          "track": track, "table": tab, "adjust_16ths": adj, "stepper": step, "target": target, "expected": want, "flags": flags}
     if not quiet:
         print(f"track {track} (last track index {last}), stepper at {step} (target {target})")
         print(f"head offset = {off} sixteenths = {off / 16:+.2f} steps"
               + (f" = {off / unit:+.1f} units" if unit else "") + f"; one unit = {unit}/16 = {unit / 16:.2f} steps")
-        print(f"table[{track}] = {tab} -> track centre at step {round(tab / 16)}; with the offset: step {want}")
+        print(f"table[{track}] = {tab} -> track centre at step {round(tab / 16)}; "
+              + (f"read-path adjustment {adj:+d}/16; " if adj else "") + f"with the offset: step {want}")
         nb = [p.peek16(a["track_table"] + 2 * t) for t in range(min(last + 1, 30))]
         print("track centres (steps): " + " ".join(f"{t}:{v / 16:.0f}" for t, v in enumerate(nb)))
         print("flags " + " ".join(f"{k} ${a['flags_' + k]:04X}={v:02X}" for k, v in flags.items()))
     return st
 
 
-def odd_flags(f):
-    """Only these bits change the seek path (07:08 $7ACF/$7B5A, 09:38 $80CE/$8167): adj b0/b3 table
-    adjustment, head b1 write-head offset, remap b7 track remap; adj b2 (04) is set once a cartridge is
-    identified and is not tested there."""
-    return {k: v for k, v, m in (("adj", f["adj"], 0x09), ("head", f["head"], 0x02), ("remap", f["remap"], 0x80))
-            if v & m}
+def odd_flags(f, prof):
+    """Flag bits that change the seek path in a way head_status does not model (07:08 $7ACF/$7B5A: adj b0/b3
+    table adjustment, head b1 write-head offset, remap b7 track remap; 09:38 $80CE/$8393 also adj b1 and head
+    b0). adj b2 (04) is set once a cartridge is identified and is not tested there."""
+    m = prof["odd_masks"]
+    return {k: f[k] for k in ("adj", "head", "remap") if f[k] & m[k]}
 
 
 def head(p, a):
@@ -212,7 +216,7 @@ def head(p, a):
     if not a.yes:
         sys.exit("this moves the head stepper (tape must be stopped): add --yes")
     before = head_status(p, quiet=True)
-    odd = odd_flags(before["flags"])
+    odd = odd_flags(before["flags"], p.prof)
     if odd:
         sys.exit(f"drive flags change the seek path ({odd}) - not moving the head; send this output")
     if sub == "offset":

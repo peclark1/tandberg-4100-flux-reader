@@ -33,6 +33,8 @@ PROFILES = {
         flags_head=0x007E,       # b1: write-head offset, b0
         set_offset=0x7A59,       # bank 1: A = units -> head_offset = A * offset_unit
         seek=0x7ACF,             # bank 1: A = track -> seek with the offset applied
+        seek_adjust=0,           # sixteenths added on even tracks (subtracted on odd) by the read seek path
+        odd_masks={"adj": 0x09, "head": 0x02, "remap": 0x80},   # flag bits that change the seek path
         image="TDC4100_rev07-08_SN41413055_rbid6.bin",
     ),
     "=09:38": dict(
@@ -54,6 +56,11 @@ PROFILES = {
         flags_head=0x007E,
         set_offset=0x8058,
         seek=0x80CE,
+        # $8393, always on the read path (no $63 b0 gate as in 07:08): with $7E b2 set and $63 b0/b1 clear,
+        # even tracks -73, odd tracks +73 sixteenths (~4.6 steps). Seen 2026-12-28: track 0 table 1749 ->
+        # stepper 1744, track 1 1705 -> 1709.
+        seek_adjust=-73,
+        odd_masks={"adj": 0x0B, "head": 0x03, "remap": 0x80},
         image="SLR5_rev09-38_SN50377453_cpu.bin",   # flash only: $0000-$0FFF, $2000-$3FFF are FF
     ),
 }
