@@ -20,6 +20,7 @@ PROFILES = {
         pos=0x3563,              # signed 32-bit tape position counter (tachometer)
         speed_now=0x2880,        # speed index the next motor start uses
         speed_fmt=0x205E,        # this cartridge's read speed index
+        speed_range=(1, 6),      # valid speed indices (QIC-120 scratch tape 5, another QIC-120 cartridge 6)
         head_offset=0x3711,      # head offset, sixteenths of a step (16-bit)
         last_track=0x3713,       # last track index (14 = QIC-120, 17 = QIC-150)
         offset_unit=0x3714,      # one offset unit, sixteenths of a step
@@ -40,6 +41,7 @@ PROFILES = {
         pos=0x28B9,
         speed_now=0x28BE,
         speed_fmt=0x2060,
+        speed_range=(1, 15),     # not mapped yet: QIC-120 scratch tape read at 12, 14 at power-up; 0 = not read yet
         head_offset=0x35B5,
         last_track=0x35B7,
         offset_unit=0x35B8,

@@ -310,8 +310,9 @@ def main():
         if a.args and a.args[0] == "fix":
             if cur == fmt:
                 print("already equal - nothing to do"); return
-            if not (1 <= fmt <= 6):
-                sys.exit(f"${sf:04X} = {fmt} is not a valid speed index (1..6) - not writing")
+            lo, hi = p.prof["speed_range"]
+            if not (lo <= fmt <= hi):
+                sys.exit(f"${sf:04X} = {fmt} is not a valid speed index ({lo}..{hi}) - not writing")
             if not a.yes:
                 sys.exit(f"this writes drive RAM (${sn:04X}): add --yes")
             r = p.command(0xC0, bytes([sn & 0xFF, sn >> 8, fmt]), 1)

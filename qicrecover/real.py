@@ -289,7 +289,8 @@ class RealDrive(DriveBackend):
                 raise DriveError(f"{' '.join(cmd)} failed: {r.stderr.strip()}{hint}")
         sf, sn = self.a["speed_fmt"], self.a["speed_now"]
         fmt, cur = self.p.peek(sf), self.p.peek(sn)
-        if fmt != cur and 1 <= fmt <= 6:
+        lo, hi = self.a["speed_range"]
+        if fmt != cur and lo <= fmt <= hi:
             # 2026-12-27, a QIC-120 cartridge at speed index 6 (bit cell 693 ns, the scratch tape: 5): with the
             # drive's retries at 1 its one-block read failed and $2880 stayed at the previous cartridge's 5.
             # Writing $205E into $2880 (the one-byte poke of `svcport.py speed fix`) was all it took: an 8 s

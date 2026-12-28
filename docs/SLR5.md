@@ -82,6 +82,12 @@ a track: parked after the load), flags `$63`=08 `$67`=00 `$7E`=00. `speed`: `$20
 any read; the 4100's indices are 1..6, so the SLR5's speed numbering is checked after a one-block read.
 `verify`: reset vectors and both headers match the dump.
 
+After `mt rewind; dd bs=512 count=1; mt rewind` (10.4 s including the load): block read without retries (log
+page 03h counters 0), MODE SENSE density code `0Fh` = **QIC-120** with 512-byte blocks, medium type 04h, and
+`$2060` = `$28BE` = **12** - the SLR5's speed index for QIC-120 (the 4100 used 5/6). Last track index was 17
+before the read; whether it follows the recorded format (14) afterwards is to be checked - `RealDrive.cartridge`
+takes the format from it.
+
 ## Still to check on the drive
 
 1. Rear header pins 5 (RPLSTST) and 7 (RCLK) with a scratch QIC-150/120 tape: same pulse train as the 4100?
