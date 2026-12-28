@@ -17,10 +17,42 @@ from .real import MAX_ADDR
 RATE = 16e6
 
 
-def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=print, also=()):
-    """Decode the project's captures, merge, and write export/tape.tap, export/fileNNN.bin and
-    export/report.txt. Returns a dict with the paths and counts. `also`: other project folders made from the
-    SAME cartridge - their captures are added as more reads of each block (more copies for multi-pass repair)."""
+def apply_repairs(P, blocks, fmt, log=print):
+    """Blocks rebuilt offline (export/repairs.json: {addr: {"payload": hex, "info": ...}}), as CRC-good copies.
+    Each is checked against its CRC again here, and its header must name its own block number."""
+    from dataclasses import replace
+    from qicflux.blocks import BlockDecoder, crc_ok_payload
+    path = os.path.join(P, "export", "repairs.json")
+    if not os.path.exists(path):
+        return []
+    reps = json.load(open(path))
+    out = []
+    for k, r in reps.items():
+        addr = int(k)
+        tmpl = next((b for b in blocks if b.addr == addr), None)
+        if tmpl is None:
+            continue
+        payload = bytes.fromhex(r["payload"])
+        if not crc_ok_payload(fmt, payload, tmpl.crc_kx):
+            log(f"repair of block {addr} does not pass its CRC - ignored")
+            continue
+        n = fmt.data_len
+        nb = replace(tmpl, data=payload[:n], ctl=payload[n:n + fmt.ctl_len], payload=payload, crc_ok=True,
+                     mask=bytes(len(payload)), gcr_errors=0, source="repair", alt=[],
+                     crc_stored=int.from_bytes(payload[n + fmt.ctl_len:], "big"),
+                     notes=list(tmpl.notes) + [r.get("info", "offline repair")])
+        BlockDecoder(fmt)._parse(nb, False)
+        if nb.addr != addr:
+            log(f"repair of block {addr} names block {nb.addr} in its header - ignored")
+            continue
+        log(f"block {addr}: using offline repair ({r.get('info', '')})")
+        out.append(nb)
+    return out
+
+
+def load_blocks(P, passes=None, with_reverse=False, also=(), log=print):
+    """Every decoded block of the project's captures (and of `also` projects of the same cartridge), cleaned of
+    wild block numbers. Decodes are cached in each project's export/cache. Returns (blocks, used, cart, fmt)."""
     meta = json.load(open(os.path.join(P, "project.json")))
     cart = Cartridge(**meta["cartridge"])
     fmt = {"QIC-120": F.QIC120, "QIC-150": F.QIC150}[cart.format]
@@ -39,13 +71,6 @@ def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=p
         rows += [(pid, kind, track, direction, cap, qc, tag) for pid, kind, track, direction, cap in
                  qdb.execute("select id, kind, track, direction, capture from passes order by id")]
     want = set(passes) if passes else None
-    log_lines = []
-
-    def log(*x):
-        s = " ".join(str(v) for v in x)
-        log_fn(s)
-        log_lines.append(s)
-
     blocks, used = [], []
     for pid, kind, track, direction, cap, cdir, tag in rows:
         if want is not None and (tag or pid not in want):
@@ -102,6 +127,25 @@ def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=p
         blocks += bl
         used.append(pid)
 
+    return blocks, used, cart, fmt
+
+
+def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=print, also=()):
+    """Decode the project's captures, merge, and write export/tape.tap, export/fileNNN.bin and
+    export/report.txt. Returns a dict with the paths and counts. `also`: other project folders made from the
+    SAME cartridge - their captures are added as more reads of each block (more copies for multi-pass repair).
+    Blocks rebuilt by tools/repair_block.py (export/repairs.json) are used where no read was CRC-good."""
+    meta = json.load(open(os.path.join(P, "project.json")))
+    out = os.path.join(P, "export")
+    log_lines = []
+
+    def log(*x):
+        s = " ".join(str(v) for v in x)
+        log_fn(s)
+        log_lines.append(s)
+
+    blocks, used, cart, fmt = load_blocks(P, passes, with_reverse, also, log)
+    blocks += apply_repairs(P, blocks, fmt, log)
     if not blocks:
         raise RuntimeError("nothing decoded - no usable captures in the project")
     by = merge(blocks, fmt, multipass=True, log=log)
