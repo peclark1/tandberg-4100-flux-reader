@@ -240,7 +240,14 @@ class Engine:
                     self.plan = []
                     self.log("the damage map changed (stray block numbers no longer count): make the re-read plan "
                              "again", "warn")
-        if self.cart and any([self._drop_doubtful(t) for t in sorted(self.track_done)]):
+        dropped = bool(self.cart) and any([self._drop_doubtful(t) for t in sorted(self.track_done)])
+        if self.cart:
+            for t in sorted(self.track_done - self.track_blank):
+                if self._track_empty(t):
+                    self.log(f"track {t}: no data (only noise was decoded there) - end of the recording")
+                    self.track_blank.update(range(t, self.cart.tracks))
+                    break
+        if dropped:
             if self.regions:
                 self.build_map()
                 if self.plan:
@@ -446,6 +453,9 @@ class Engine:
                 self._learn_size()
                 self._mark_missing(t)
                 self._drop_doubtful(t)
+                if n and self._track_empty(t):
+                    self.log(f"track {t}: {n} reading(s), none of them a real block - treated as no data")
+                    n = 0
                 self.track_done.add(t)
                 snap = self._snapshot()
                 bad = sum(1 for (tr, a), st in snap.items() if tr == t and st == BAD)
@@ -498,6 +508,11 @@ class Engine:
             self.log(f"track {track}: {n} block(s) never read (missing between good blocks) - marked bad", "warn")
         return n
 
+    def _track_empty(self, track):
+        """No good and no damaged block on the track: blank, whatever noise the decoder picked up there."""
+        with self.blocks_lock:
+            return not any(t == track and b["state"] in (GOOD, RECOVERED, BAD) for (t, a), b in self.blocks.items())
+
     def _drop_doubtful(self, track):
         """A CRC-failed reading carries an unchecked block number. One that lies outside the track's range of
         good block numbers, was read only once, and has no failed neighbour within two blocks is most likely
@@ -507,9 +522,9 @@ class Engine:
         stretch at either end of a track leaves several adjacent failures, so it still counts."""
         with self.blocks_lock:
             good = [a for (t, a), b in self.blocks.items() if t == track and b["state"] in (GOOD, RECOVERED)]
-            if not good:
-                return []
-            lo, hi = min(good), max(good)
+            # no good block at all (2026-12-29, SAVSYS volume 2: the recording ended part-way along track 0, and
+            # one garbled "block" on blank track 1 became a damaged region): every number is outside the range
+            lo, hi = (min(good), max(good)) if good else (0, -1)
             failed = {a for (t, a), b in self.blocks.items() if t == track and b["state"] == BAD}
             drop = [a for a in sorted(failed) if (a < lo or a > hi) and self.blocks[(track, a)]["reads"] == 1
                     and self.blocks[(track, a)].get("src") != "missing"
@@ -518,9 +533,10 @@ class Engine:
                 self.blocks[(track, a)]["state"] = UNREAD
                 self.blocks[(track, a)]["doubtful"] = True
         if drop:
+            where = f"outside the track's good blocks {lo}..{hi}" if hi >= lo else "on a track with no good blocks"
             self.log(f"track {track}: not counted as damage - failed reading(s) with block number(s) "
-                     f"{', '.join(map(str, drop))} outside the track's good blocks {lo}..{hi}, seen once, no "
-                     "damaged neighbours (most likely not a real block)", "warn")
+                     f"{', '.join(map(str, drop))} {where}, seen once, no damaged neighbours (most likely not a "
+                     "real block)", "warn")
         return drop
 
     def _track_base(self):

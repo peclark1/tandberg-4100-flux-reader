@@ -401,3 +401,19 @@ def test_plan_order_never_seen_first_and_round_by_round():
         seen.add(key)
     first_track = min(i for i, st in enumerate(plan) if st["kind"] == "track")
     assert second is not None and first_track < second             # round 1 complete before any 2nd attempt
+
+
+def test_noise_on_a_blank_track_is_not_damage():
+    """2026-12-29, SAVSYS volume 2: the recording ended part-way along track 0; on track 1 the decoder found one
+    garbled 'block', which became a damaged region and kept the survey going to track 2."""
+    d, e = make()
+    e.setup(True)
+    e.survey([0])
+    e._merge(1, 4321, False, [1, 2, 3], "flux")              # one CRC-failed reading on an otherwise blank track
+    assert e._drop_doubtful(1) == [4321]
+    assert e._track_empty(1)
+    e.track_done.add(1)
+    e._save()
+    e2 = Engine(d, e.dir, settings=e.s)                       # reopened: track 1 is the end of the recording
+    assert 1 in e2.track_blank and 14 in e2.track_blank
+    assert not any(r.track == 1 for r in e2.regions)
