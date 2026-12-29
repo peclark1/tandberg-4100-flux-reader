@@ -405,3 +405,10 @@ controller sustains; at 24 MS/s on 2026-12-11 the capture died within a second o
 now an option: `qicrecover --real --rate 12m ...` (about 10 samples per 833 ns bit cell; the synthetic round-trip
 test decodes QIC-150/120 at 12 MS/s). Each capture records its rate in `CAPTURE.rate`; the export, the app's
 decode and `redecode_pass.py` read it from there (captures without one are 16 MS/s), so one project can mix rates.
+
+Captures can also go to RAM first: `qicrecover --real --capture-tmp /dev/shm ...`. sigrok-cli writes the raw
+samples there and the file is moved into the project's `passes/` folder when the motion ends (a few seconds per
+GB, during the rest). If sigrok-cli's file writes ever block on a busy disk, it stops servicing the USB transfers
+and the FX2's FIFO overflows; a RAM file never blocks. It needs 2.5 GB free in that folder (a whole track at
+16 MS/s is about 1.2 GB), else the capture goes straight to the project as before. Captures are raw 1-byte-per-
+sample binary (`-O binary`), not `.sr` session files: no compression work while streaming.

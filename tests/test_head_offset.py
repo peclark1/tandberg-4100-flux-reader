@@ -462,3 +462,41 @@ def test_slr5_prime_keeps_the_drives_own_read_speed():
     d._sudo = lambda *cmd: NS(returncode=1 if cmd[0] == "dd" else 0, stderr="dd: IO error: Input/output error")
     note = d.prime()
     assert p.mem[p.prof["speed_now"]] == 12 and "read speed 12, as the drive chose it" in note
+
+
+def test_capture_goes_to_ram_first_and_moves_into_the_project(tmp_path, monkeypatch):
+    """capture_tmp (e.g. /dev/shm): sigrok writes there; stop_capture moves the file to the project path."""
+    from qicrecover import real as R
+    monkeypatch.setattr(R, "MIN_FREE_TMP", 0)
+    monkeypatch.setattr(R, "MIN_FREE", 0)
+
+    class Proc:
+        stdin = None
+
+        def poll(self):
+            return 0
+
+    ram, proj = tmp_path / "shm", tmp_path / "proj"
+    ram.mkdir()
+    proj.mkdir()
+    d = real(FakePort())
+    d.p = None
+    d.rate, d.capture_tmp = "1m", str(ram)
+    cap = str(proj / "pass0001.cap")
+    written = []
+
+    def launch(path, log):
+        written.append(path)
+        with open(path, "wb") as f:
+            f.write(b"\1" * int(R.SETTLE_S * 1e6))
+        d.sig = Proc()
+    d._launch_sigrok = launch
+    d.start_capture(cap)
+    assert written == [str(ram / "pass0001.cap")] and not os.path.exists(cap)
+    d._last = (0.0, None)
+    d._peek32 = lambda a: 5
+    d._raw()
+    assert d.samples and d.samples[-1][0] == int(R.SETTLE_S * 1e6)    # size read from the RAM copy
+    assert d.stop_capture() == cap
+    assert os.path.getsize(cap) == int(R.SETTLE_S * 1e6) and not os.path.exists(written[0])
+    assert open(cap + ".rate").read().strip() == "1000000"

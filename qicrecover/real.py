@@ -43,6 +43,7 @@ CAL_LIMIT = 2000           # counts: largest believable re-reference of the coun
 TEAR_LIMIT = 60            # counts two back-to-back counter reads may differ (~590 counts/s at read speed)
 MAX_MOTION_S = 150.0       # no single motion runs longer (a whole track is ~70 s at read speed)
 SETTLE_S = 3.0             # seconds of capture before the serial port is reopened (see svcport.Port.release)
+MIN_FREE_TMP = 2.5e9        # bytes free needed in capture_tmp (a whole track at 16 MHz is ~1.2 GB), else the project
 MIN_FREE = 3e9             # bytes free needed to start a capture (~16 MB/s at 16 MHz)
 
 
@@ -106,8 +107,12 @@ def index_blocks(blocks, track, base, top=None, from_start=False):
 
 
 class RealDrive(DriveBackend):
-    def __init__(self, port="/dev/ttyUSB0", tape="/dev/nst0", rate="16m", fmt=None):
+    def __init__(self, port="/dev/ttyUSB0", tape="/dev/nst0", rate="16m", fmt=None, capture_tmp=None):
         self.port_name, self.tape, self.rate, self.fmt = port, tape, rate, fmt
+        # capture_tmp (e.g. /dev/shm): sigrok writes the capture there (RAM) and it is moved into the project
+        # after the motion, so a disk write stall cannot hold up the USB transfers (2026-12-28, dropouts)
+        self.capture_tmp = capture_tmp
+        self.live_path = None
         self.p = None
         self.sig: Optional[subprocess.Popen] = None
         self.capture_path = None
@@ -383,9 +388,10 @@ class RealDrive(DriveBackend):
             return self._last[1]
         raw = self._peek32(self.a["pos"])
         now = time.time()                  # a read can take long: the drive ignores the port ~30 s at BOT
-        if self.sig is not None and self.capture_path and os.path.exists(self.capture_path):
+        live = self.live_path or self.capture_path
+        if self.sig is not None and live and os.path.exists(live):
             # third field: taken while the tape runs at speed (only those are used to time blocks)
-            self.samples.append((os.path.getsize(self.capture_path), raw, self.direction is not None))
+            self.samples.append((os.path.getsize(live), raw, self.direction is not None))
         if raw != self._last[1]:
             self._changed_at = now         # change tracking on real reads only (not the 50 ms cache)
         self._last = (now, raw)
@@ -438,20 +444,28 @@ class RealDrive(DriveBackend):
                              "track at 16 MHz is about 1.5 GB)")
         self.cap_path = path
         self.capture_path = path
+        live = path
+        if self.capture_tmp:
+            try:
+                if shutil.disk_usage(self.capture_tmp).free >= MIN_FREE_TMP:
+                    live = os.path.join(self.capture_tmp, os.path.basename(path))
+            except OSError:
+                pass
+        self.live_path = live
         with open(path + ".rate", "w") as f:      # the sample rate of this capture, for every later decode
             f.write(f"{float(self.rate.rstrip('m')) * 1e6:.0f}\n")
         log = path + ".log"                   # sigrok-cli's messages (a pipe nobody reads could stall it)
         if self.p:
             self.p.release()                 # serial port closed while the analyzer starts (svcport.Port.release)
         try:
-            self._launch_sigrok(path, log)
+            self._launch_sigrok(live, log)
             # keep the port closed until the capture has run a while: the dropouts came ~1.5 s after the start,
             # and opening the port 3 s into a capture was harmless (2026-12-27)
             sr = float(self.rate.rstrip("m")) * 1e6
             t0 = time.time()
-            while os.path.getsize(path) < SETTLE_S * sr and time.time() - t0 < SETTLE_S + 5:
+            while os.path.getsize(live) < SETTLE_S * sr and time.time() - t0 < SETTLE_S + 5:
                 if self.sig.poll() is not None:
-                    self._capture_failed(path, log, self.sig.poll())
+                    self._capture_failed(live, log, self.sig.poll())
                 time.sleep(0.1)
         finally:
             if self.p:
@@ -501,7 +515,8 @@ class RealDrive(DriveBackend):
         if self.sig is None or self.sig.poll() is None:
             return ""
         path = self.capture_path or ""
-        size = os.path.getsize(path) if os.path.exists(path) else 0
+        live = self.live_path or path
+        size = os.path.getsize(live) if os.path.exists(live) else 0
         secs = time.time() - getattr(self, "cap_t0", time.time())
         try:
             tail = [l for l in open(path + ".log", errors="replace").read().splitlines() if l.strip()][-3:]
@@ -525,6 +540,9 @@ class RealDrive(DriveBackend):
                 pass
         self.sig = None
         self.cap_path = None
+        live, self.live_path = self.live_path, None
+        if live and self.capture_path and live != self.capture_path and os.path.exists(live):
+            shutil.move(live, self.capture_path)      # RAM -> project folder (a few seconds per GB)
         return self.capture_path
 
     def move(self, direction):
