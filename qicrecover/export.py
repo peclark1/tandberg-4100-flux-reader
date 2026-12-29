@@ -103,7 +103,7 @@ def apply_repairs(P, blocks, fmt, log=print):
     return out
 
 
-def load_blocks(P, passes=None, with_reverse=False, also=(), log=print):
+def load_blocks(P, passes=None, with_reverse=False, also=(), log=print, progress=None):
     """Every decoded block of the project's captures (and of `also` projects of the same cartridge), cleaned of
     wild block numbers. Decodes are cached in each project's export/cache. Returns (blocks, used, cart, fmt)."""
     meta = json.load(open(os.path.join(P, "project.json")))
@@ -144,7 +144,8 @@ def load_blocks(P, passes=None, with_reverse=False, also=(), log=print):
         else:
             log(f"pass {pid} ({kind}, track {track} {direction}): decoding {os.path.basename(cap)} ...")
             bl = decode_capture(open_flux(cap, samplerate=RATE, channel=0, edges="rising"), fmt, capture=cap,
-                                reverse=rev, log=lambda *x: None)
+                                reverse=rev, log=lambda *x: None,
+                                progress=(lambda f, pid=pid: progress(pid, f)) if progress else None)
             with open(cf, "wb") as f:
                 pickle.dump(bl, f)
         bl = [b for b in bl if 0 <= b.addr < MAX_ADDR]
@@ -184,7 +185,7 @@ def load_blocks(P, passes=None, with_reverse=False, also=(), log=print):
 
 
 def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=print, also=None,
-                   auto_combine=True, auto_repair=True):
+                   auto_combine=True, auto_repair=True, progress=None):
     """Decode the project's captures, merge, and write export/tape.tap, export/fileNNN.bin and
     export/report.txt. Returns a dict with the paths and counts. `also`: other project folders made from the
     SAME cartridge - their captures are added as more reads of each block (more copies for multi-pass repair).
@@ -198,7 +199,7 @@ def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=p
         log_fn(s)
         log_lines.append(s)
 
-    blocks, used, cart, fmt = load_blocks(P, passes, with_reverse, (), log)
+    blocks, used, cart, fmt = load_blocks(P, passes, with_reverse, (), log, progress)
     fp = fingerprint(blocks)
     combined = list(also or [])
     if also is None and auto_combine and fp:
@@ -207,7 +208,7 @@ def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=p
             log("other reads of this cartridge (same first blocks): " +
                 ", ".join(os.path.basename(q) for q in combined))
     for Q in combined:
-        qb, qused, _, _ = load_blocks(Q, None, with_reverse, (), log=lambda *x: None)
+        qb, qused, _, _ = load_blocks(Q, None, with_reverse, (), log=lambda *x: None, progress=progress)
         tag = os.path.basename(os.path.normpath(Q))
         qfp = fingerprint(qb)
         if fp and qfp and qfp != fp:

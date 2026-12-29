@@ -12,6 +12,7 @@ path if that track was read in the direction opposite to recording (forced-read 
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import pickle
 import sys
@@ -48,8 +49,14 @@ def _decode_all(a, log):
             continue
         chunks = open_flux(path, **_flux_kw(a))
         heat = (path + ".heat.csv") if getattr(a, "heat", False) else None
+        tty = sys.stderr.isatty() and not getattr(a, "quiet", False)
+
+        def progress(f, path=path):
+            print(f"\r{os.path.basename(path)}: decoding {f * 100:3.0f} %", end="" if f < 1 else "\n",
+                  file=sys.stderr, flush=True)
         blocks += decode_capture(chunks, fmt, capture=path, reverse=rev, heat_csv=heat,
-                                 retry=not getattr(a, "no_retry", False), log=log)
+                                 retry=not getattr(a, "no_retry", False), log=log,
+                                 progress=progress if tty else None)
     return fmt, blocks
 
 

@@ -78,9 +78,11 @@ def retry_block(t: np.ndarray, b, fmt: F.Fmt, dec, cell: float) -> None:
 
 def decode_capture(chunks: Iterable, fmt: F.Fmt, capture: str = "", reverse: bool = False,
                    cell_hint: Optional[float] = None, heat_csv: Optional[str] = None,
-                   heat_window_s: float = 0.25, retry: bool = True, log=print) -> List:
+                   heat_window_s: float = 0.25, retry: bool = True, log=print, progress=None) -> List:
     """Decode one capture file.  reverse=True for a track read in the opposite direction to how it
-    was written (forced-read mode only - in normal drive operation the data arrive in recording order)."""
+    was written (forced-read mode only - in normal drive operation the data arrive in recording order).
+    progress(fraction): called after each chunk with the fraction of the capture decoded (0..1), when the
+    importer reports it (sigrok binary files do)."""
     dec = BlockDecoder(fmt, capture)
     out = []
     carry = np.zeros(0, dtype=np.int64)
@@ -95,10 +97,13 @@ def decode_capture(chunks: Iterable, fmt: F.Fmt, capture: str = "", reverse: boo
         allt = (allt[-1] - allt[::-1])
         step = 8 * 1024 * 1024
         all_chunks = [type(all_chunks[0])(allt[i:i + step], tick_hz, {}) for i in range(0, len(allt), step)]
+    n_chunks = len(all_chunks) if reverse else None
     it = iter(all_chunks)
     nxt = next(it, None)
+    k = 0
     while nxt is not None:
         ch, nxt = nxt, next(it, None)
+        k += 1
         final = nxt is None
         tick_hz = ch.tick_hz
         t = np.concatenate((carry, ch.ticks))
@@ -127,6 +132,10 @@ def decode_capture(chunks: Iterable, fmt: F.Fmt, capture: str = "", reverse: boo
                 if not b.crc_ok:
                     retry_block(t, b, fmt, dec, cell)
         out.extend(blks)
+        if progress is not None:
+            frac = k / n_chunks if n_chunks else ch.meta.get("done")
+            if frac is not None:
+                progress(float(frac))
         if heat_csv:
             heat_rows += _heat(bo, blks, tick_hz, heat_window_s)
     if heat_csv and heat_rows:

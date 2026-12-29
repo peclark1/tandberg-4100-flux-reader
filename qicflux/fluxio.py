@@ -54,7 +54,8 @@ def read_sigrok_binary(path: str, samplerate: float, channel: int = 0, unitsize:
         prev = s[-1]
         # idx[k] refers to sample start+idx[k] (the first sample at the new level)
         yield FluxChunk((idx + start).astype(np.int64), float(samplerate),
-                        {"source": "sigrok", "path": path, "channel": channel})
+                        {"source": "sigrok", "path": path, "channel": channel,
+                         "done": min(start + chunk_samples, n) / n if n else 1.0})
 
 
 # ---------------------------------------------------------------- QFX
@@ -213,7 +214,7 @@ def open_flux(path: str, fmt_hint: Optional[str] = None, **kw) -> Iterator[FluxC
     if "samplerate" not in kw:
         raise ValueError("sigrok binary input needs --samplerate")
     return read_sigrok_binary(path, kw["samplerate"], kw.get("channel", 0), kw.get("unitsize", 1),
-                              kw.get("edges", "both"))
+                              kw.get("edges", "both"), kw.get("chunk_samples", 64 * 1024 * 1024))
 
 
 # ---------------------------------------------------------------- clocked (drive's own data separator)

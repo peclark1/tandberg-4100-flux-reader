@@ -40,10 +40,16 @@ def main():
                          "(default: every project in the same folder whose first blocks match is used)")
     ap.add_argument("--no-combine", action="store_true", help="use this project's own reads only")
     a = ap.parse_args()
+    tty = sys.stderr.isatty()
+
+    def progress(pid, f):
+        if tty:
+            print(f"\r  decoding pass {pid}: {f * 100:3.0f} %", end="" if f < 1 else "\n", file=sys.stderr,
+                  flush=True)
     try:
         export_project(a.project, [int(x) for x in a.passes.split(",")] if a.passes else None, a.with_reverse,
                        a.record_size, log_fn=lambda s: print(s, flush=True), also=a.also,
-                       auto_combine=not a.no_combine)
+                       auto_combine=not a.no_combine, progress=progress)
     except RuntimeError as e:
         sys.exit(str(e))
 

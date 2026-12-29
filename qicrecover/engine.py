@@ -1114,8 +1114,16 @@ class Engine:
             self._activity("export", "Writing the tape image", "Decoding the stored captures - the tape does not "
                            "move. Passes decoded before are reused, and other projects of this same cartridge "
                            "are found and their reads pooled with this one's.")
+            last = {}
+
+            def progress(pid, f):
+                pct = int(f * 100)
+                if last.get(pid) != pct:
+                    last[pid] = pct
+                    self.emit({"event": "detail", "text": f"decoding pass {pid}: {pct} %"})
             res = export_project(self.dir, log_fn=lambda m: (self.log(m),
-                                                             self.emit({"event": "detail", "text": m})))
+                                                             self.emit({"event": "detail", "text": m})),
+                                 progress=progress)
             out.update(res)
             if res.get("fingerprint"):
                 self.fingerprint = res["fingerprint"]
@@ -1209,7 +1217,7 @@ class Engine:
                 self._motion("stop", pass_id=pid, pos=p1, why=ended)
                 self.emit({"event": "head", "track": track, "pos": p1, "direction": None, "pass": pid})
             self.emit({"event": "detail", "text": "Tape stopped - decoding the capture..."})
-            rds = self.b.readings(cap)
+            rds = self._decode(cap)
             for rd in rds:
                 self._merge(rd.track, rd.addr, rd.ok, rd.bad_bytes, rd.source)
             with self.db_lock:
@@ -1253,6 +1261,22 @@ class Engine:
                         self.seen_at.setdefault((r.track, r.addr), c)
             self._save()
             return len(rds), died
+
+    def _decode(self, cap):
+        """The backend's readings of a capture, with 'decoding NN %' detail events while it works."""
+        import inspect
+        if "progress" not in inspect.signature(self.b.readings).parameters:
+            return self.b.readings(cap)
+        t0, last = time.time(), [-1]
+
+        def progress(f):
+            pct = int(f * 100)
+            if pct != last[0]:
+                last[0] = pct
+                el = time.time() - t0
+                eta = f" - about {el / f - el:.0f} s left" if 0.05 < f < 1 else ""
+                self.emit({"event": "detail", "text": f"Tape stopped - decoding the capture: {pct} %{eta}"})
+        return self.b.readings(cap, progress=progress)
 
     def _rest_if_needed(self, direction):
         if self.last_motion_end is None:

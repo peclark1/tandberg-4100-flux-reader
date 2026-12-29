@@ -571,7 +571,7 @@ class RealDrive(DriveBackend):
     def now(self):
         return time.time()
 
-    def readings(self, capture) -> List[Reading]:
+    def readings(self, capture, progress=None) -> List[Reading]:
         from qicflux import formats as F
         from qicflux.fluxio import open_flux
         from qicflux.pipeline import decode_capture
@@ -580,7 +580,7 @@ class RealDrive(DriveBackend):
         d = self.capture_dirs.get(capture)
         rev = d is not None and d != self.cartridge().direction(self.track())
         blocks = decode_capture(open_flux(capture, samplerate=sr, channel=0, edges="rising"), fmt,
-                                capture=capture, reverse=rev, log=lambda *a: None)
+                                capture=capture, reverse=rev, log=lambda *a: None, progress=progress)
         cart = self.cartridge()
         track = self.track()
         # block numbers are 20-bit and run on across tracks: convert to the position within this track

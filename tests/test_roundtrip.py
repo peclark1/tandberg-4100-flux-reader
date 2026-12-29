@@ -123,3 +123,20 @@ if __name__ == "__main__":
     test_qic525_variable()
     test_qic150()
     print("all tests passed; temp files in", TMP)
+
+
+def test_decode_progress():
+    """decode_capture reports the fraction decoded after each chunk, ending at 1.0, without changing the result."""
+    from qicflux.fluxio import open_flux
+    from qicflux.pipeline import decode_capture
+    files = [payload(512 * 25, 30)]
+    bits = S.bits_150([("rec", files[0]), ("fm", b"")], track=0)
+    t = S.bits_to_flux(bits, F.QIC150.cell_s, RNG, jitter=0.05)
+    cap = os.path.join(TMP, "prog.bin")
+    S.write_sigrok(cap, t, 24e6)
+    seen = []
+    kw = dict(samplerate=24e6, channel=0, chunk_samples=1 << 20)
+    a = decode_capture(open_flux(cap, **kw), F.QIC150, log=lambda *x: None, progress=seen.append)
+    b = decode_capture(open_flux(cap, **kw), F.QIC150, log=lambda *x: None)
+    assert len(seen) > 2 and seen == sorted(seen) and seen[-1] == 1.0
+    assert [(x.addr, x.crc_ok) for x in a] == [(x.addr, x.crc_ok) for x in b]
