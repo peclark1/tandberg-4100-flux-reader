@@ -394,3 +394,14 @@ decides per track (`Engine._whole_track_choice`):
 A whole-track step reads the track start to end in its own direction (positioned first if needed, like the
 survey) and counts as one attempt for every region on it, within the same wear budget. The plan lists the
 whole-track steps first, round by round, then the region steps; the plan summary names the tracks and why.
+
+
+## Analyzer sample rate (2026-12-28)
+
+With the SLR5 the FX2 analyzer dropped out far more often than with the 4100 (`SR_DF_END` after 8-69 s, several
+times per track; no USB disconnect in `dmesg`). fx2lafw ends an acquisition when its small on-chip FIFO overflows
+because the host did not take the data quickly enough, and 16 MS/s (16 MB/s) is near what this host's USB 2.0
+controller sustains; at 24 MS/s on 2026-12-11 the capture died within a second of the motor starting. The rate is
+now an option: `qicrecover --real --rate 12m ...` (about 10 samples per 833 ns bit cell; the synthetic round-trip
+test decodes QIC-150/120 at 12 MS/s). Each capture records its rate in `CAPTURE.rate`; the export, the app's
+decode and `redecode_pass.py` read it from there (captures without one are 16 MS/s), so one project can mix rates.

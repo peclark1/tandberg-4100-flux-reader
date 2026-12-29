@@ -140,3 +140,15 @@ def test_decode_progress():
     b = decode_capture(open_flux(cap, **kw), F.QIC150, log=lambda *x: None)
     assert len(seen) > 2 and seen == sorted(seen) and seen[-1] == 1.0
     assert [(x.addr, x.crc_ok) for x in a] == [(x.addr, x.crc_ok) for x in b]
+
+
+def test_qic150_at_12mhz():
+    """12 MHz capture (about 10 samples per bit cell): the fallback rate when the analyzer drops out at 16 MHz."""
+    files = [payload(512 * 30, 40)]
+    bits = S.bits_150([("rec", files[0]), ("fm", b"")], track=0)
+    t = S.bits_to_flux(bits, F.QIC150.cell_s, RNG, jitter=0.05)
+    cap = os.path.join(TMP, "q150_12m.bin")
+    S.write_sigrok(cap, t, 12e6)
+    out = os.path.join(TMP, "q150_12m.tap")
+    cli(["run", cap, "--format", "qic150", "--samplerate", "12e6", "-o", out, "-q"])
+    expect_records(out, [("record", files[0][i:i + 512]) for i in range(0, len(files[0]), 512)] + [("tapemark", b"")])

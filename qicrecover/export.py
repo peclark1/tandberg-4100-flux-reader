@@ -15,7 +15,16 @@ from qicflux.simh import write_tap
 from .drive import Cartridge
 from .real import MAX_ADDR
 
-RATE = 16e6
+RATE = 16e6      # sample rate of captures made before the rate was recorded next to each capture
+
+
+def capture_rate(cap, default=RATE):
+    """Sample rate of a capture: from CAPTURE.rate (written by RealDrive.start_capture since 2026-12-28),
+    else the default (all earlier captures were made at 16 MHz)."""
+    try:
+        return float(open(cap + ".rate").read().strip())
+    except (OSError, ValueError):
+        return default
 FP_BLOCKS = range(1, 17)      # tape blocks whose contents identify a cartridge (the first file: VOL1, HDR1 ...)
 
 
@@ -143,7 +152,8 @@ def load_blocks(P, passes=None, with_reverse=False, also=(), log=print, progress
                 bl = pickle.load(f)
         else:
             log(f"pass {pid} ({kind}, track {track} {direction}): decoding {os.path.basename(cap)} ...")
-            bl = decode_capture(open_flux(cap, samplerate=RATE, channel=0, edges="rising"), fmt, capture=cap,
+            bl = decode_capture(open_flux(cap, samplerate=capture_rate(cap), channel=0, edges="rising"), fmt,
+                                capture=cap,
                                 reverse=rev, log=lambda *x: None,
                                 progress=(lambda f, pid=pid: progress(pid, f)) if progress else None)
             with open(cf, "wb") as f:

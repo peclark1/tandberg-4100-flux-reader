@@ -944,6 +944,7 @@ def main(argv=None):
     ap.add_argument("--project", help="project folder (default with --sim/--real: ~/qic-projects/<date-time>)")
     ap.add_argument("--serial", default="/dev/ttyUSB0")
     ap.add_argument("--tape", default="/dev/nst0", help="real drive: non-rewinding tape device")
+    ap.add_argument("--rate", default="16m", help="real drive: analyzer sample rate, e.g. 12m (default 16m)")
     ap.add_argument("--speedup", default="40")
     ap.add_argument("--blocks-per-track", default="6000")
     ap.add_argument("--sim-slip-after", metavar="N", help="simulator: tape goes slack after N motions")
@@ -972,7 +973,7 @@ def main(argv=None):
         port = free_port()
         cmd = [sys.executable, "-m", "qicrecover.server", "--project", a.project, "--port", str(port)]
         cmd += (["--sim", "--speedup", a.speedup, "--blocks-per-track", a.blocks_per_track] if a.sim
-                else ["--real", "--serial", a.serial, "--tape", a.tape])
+                else ["--real", "--serial", a.serial, "--tape", a.tape, "--rate", a.rate])
         if a.sim and a.sim_slip_after:
             cmd += ["--slip-after", a.sim_slip_after]
         if a.sim and a.sim_write_offset:

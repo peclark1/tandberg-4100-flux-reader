@@ -169,7 +169,7 @@ def make_backend(a):
         return SimDrive(blocks_per_track=a.blocks_per_track, speedup=a.speedup, seed=a.seed,
                         analyzer_dropout=a.dropout, slip_after_passes=a.slip_after, write_offset=a.write_offset)
     from .real import RealDrive
-    return RealDrive(port=a.serial, tape=a.tape)
+    return RealDrive(port=a.serial, tape=a.tape, rate=a.rate)
 
 
 def main(argv=None):
@@ -181,6 +181,8 @@ def main(argv=None):
     ap.add_argument("--port", type=int, default=47401)
     ap.add_argument("--serial", default="/dev/ttyUSB0")
     ap.add_argument("--tape", default="/dev/nst0")
+    ap.add_argument("--rate", default="16m", help="real drive: analyzer sample rate (16m; 12m leaves more USB "
+                                                   "headroom if the capture keeps dropping out)")
     ap.add_argument("--speedup", type=float, default=40.0, help="simulator: time acceleration")
     ap.add_argument("--blocks-per-track", type=int, default=6000, help="simulator: cartridge size")
     ap.add_argument("--seed", type=int, default=1)

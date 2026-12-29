@@ -438,6 +438,8 @@ class RealDrive(DriveBackend):
                              "track at 16 MHz is about 1.5 GB)")
         self.cap_path = path
         self.capture_path = path
+        with open(path + ".rate", "w") as f:      # the sample rate of this capture, for every later decode
+            f.write(f"{float(self.rate.rstrip('m')) * 1e6:.0f}\n")
         log = path + ".log"                   # sigrok-cli's messages (a pipe nobody reads could stall it)
         if self.p:
             self.p.release()                 # serial port closed while the analyzer starts (svcport.Port.release)
@@ -576,7 +578,8 @@ class RealDrive(DriveBackend):
         from qicflux.fluxio import open_flux
         from qicflux.pipeline import decode_capture
         fmt = {"QIC-120": F.QIC120, "QIC-150": F.QIC150, "QIC-525": F.QIC525}.get(self.fmt, F.QIC120)
-        sr = float(self.rate.rstrip("m")) * 1e6
+        from .export import capture_rate
+        sr = capture_rate(capture, float(self.rate.rstrip("m")) * 1e6)
         d = self.capture_dirs.get(capture)
         rev = d is not None and d != self.cartridge().direction(self.track())
         blocks = decode_capture(open_flux(capture, samplerate=sr, channel=0, edges="rising"), fmt,

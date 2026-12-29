@@ -43,7 +43,8 @@ def decode(row, cart):
     fmt = {"QIC-120": F.QIC120, "QIC-150": F.QIC150, "QIC-525": F.QIC525}[cart.format]
     rev = direction != cart.direction(track)
     print(f"pass {pid}: decoding {cap} ({'reverse' if rev else 'forward'}) ...", flush=True)
-    blocks = decode_capture(open_flux(cap, samplerate=RATE, channel=0, edges="rising"), fmt,
+    from qicrecover.export import capture_rate
+    blocks = decode_capture(open_flux(cap, samplerate=capture_rate(cap, RATE), channel=0, edges="rising"), fmt,
                             capture=cap, reverse=rev, log=lambda *a: None)
     return [b for b in blocks if 0 <= b.addr < MAX_ADDR]
 
