@@ -166,9 +166,33 @@ At index 12 the reverse track reads like the 4100 (~20); at 14 it is unreadable.
 on the SLR5 (`prime_speed="drive"` in the profile) instead of writing `$2060` into `$28BE`. Pin 8 was silent at
 12 and active (~40 k/s) at 14, so on the SLR5 it does not mean "data locked"; still unidentified.
 
+## COBOL tape on the SLR5 at the right speed (2026-12-28, project `cobol-slr5-try2`)
+
+Setup: "read speed 12, as the drive chose it (cartridge byte: 14)". Survey: track 0 forward quality **44**,
+17,191 good; track 1 reverse quality **21**, 17,217 good, 1 bad; track 2 forward quality **48-49**; track 3 no
+data (end of recording). The 303 "bad" blocks on track 2 were the gap left by an analyzer dropout; one re-read
+filled it. Re-read plan: 6 re-reads, all 100 % good, re-references of −19…+131 counts.
+
+Export of the SLR5 reads alone (`--no-combine`): 49,062 tape blocks, **2 bad (19644, 25743)**, 46,664 records,
+138 tapemarks, 23,891,968 bytes - the same layout as the 4100's TRY4 export.
+`tools/compare_projects.py` TRY4 (4100, 26 passes) vs cobol-slr5-try2 (SLR5, 12 passes):
+
+| class | blocks |
+|---|---|
+| same (good on both, identical data) | 49,057 |
+| different | **0** |
+| only the SLR5 good | 3: 13669, 14673, 21340 |
+| only the 4100 good | 0 |
+| bad on both | 2: 19644, 25743 |
+
+The SLR5 read block 13669, which no 4100 read had. 19644 and 25743 (track 1, file025 P5728SS1.A01) failed on
+both drives and with 31 passes between them - most likely damage on the tape itself. Every block the two drives
+both read is byte-identical.
+
 ## Still to check on the drive
 
 1. ~~Pins 5/7 carry the same signals~~ (yes). ~~QIC-120 speed index~~ (12). ~~Head status~~ (works).
 2. ~~Service-port motion and counter~~ (works, 588 counts/s). Why a peek went unanswered at BOT.
+5. Analyzer dropouts with the SLR5 (sigrok-cli ends after 8-65 s, `SR_DF_END`, no USB disconnect in dmesg).
 3. ~~Head offset and track seeks~~ (work; ∓73/16 read-path adjustment by track parity). Reverse tracks.
 4. A QIC-150 cartridge (speed index, last track 17).
