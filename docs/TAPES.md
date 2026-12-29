@@ -26,13 +26,12 @@ Content: 138 tapemarks, IBM standard labels (EBCDIC), 46 labelled files: `Q5728C
 
 | Date | Project | Drive | Passes | Tape blocks | Bad | Notes |
 |---|---|---|---|---|---|---|
-| 2026-12-27 | `COBOL-400 1 OF 1 R02M00` | 4100 | | | | first attempt |
-| 2026-12-27 | `COBOL-400 1 OF 1 R02M00 TRY2` | 4100 | | | | |
-| 2026-12-27 | `COBOL-400 1 OF 2 R02M00 TRY 3` | 4100 | | | | same cartridge despite the "1 OF 2" in the name (pooled by its first blocks) |
-| 2026-12-27 | `COBOL-400 1 OF 1 R02M00 TRY4` | 4100 | 26 | 49,062 | 5 on its own | 13669, 14673, 21340, 19644, 25743 |
-| 2026-12-27 | TRY4 export, pooled with TRY2 and TRY 3 + rebuilds | 4100 | | 49,062 | **3** | 13669 (track 0, file016 `P5728999.A01`), 19644 and 25743 (track 1, file025 `P5728SS1.A01`) |
+| 2026-12-27 | `COBOL-400 1 OF 1 R02M00` | 4100 | 0 | — | — | first attempt, nothing kept |
+| 2026-12-27 | `COBOL-400 1 OF 1 R02M00 TRY2` | 4100 | 31 | 49,062 | 7 | 13669, 19644, 21340, 23738 (missing), 25743, 34342 (missing), 48786 |
+| 2026-12-27 | `COBOL-400 1 OF 2 R02M00 TRY 3` | 4100 | 30 | 49,062 | 3 (export pooled with TRY2) | 13669, 19644, 25743; same cartridge despite the "1 OF 2" in the name (pooled by its first blocks) |
+| 2026-12-27 | `COBOL-400 1 OF 1 R02M00 TRY4` | 4100 | 33 | 49,062 | 3 (export pooled with TRY2, TRY 3) | 13669, 19644, 25743; on its own (26 decoded passes): 5, adding 14673 and 21340 |
 | 2026-12-28 | `cobol-slr5-try1` | SLR5 | 5 | — | — | stopped after track 2: read at speed index 14 (the cartridge byte), reverse track 1 unreadable (quality 2–3); see [SLR5.md](SLR5.md) |
-| 2026-12-28 | `cobol-slr5-try2` (`--no-combine`) | SLR5 | 12 | 49,062 | **2** | 19644, 25743; speed index 12; quality track 0: 44, track 1: 21, track 2: 48 |
+| 2026-12-28 | `cobol-slr5-try2` (`--no-combine`) | SLR5 | 18 (12 decoded) | 49,062 | **2** | 19644, 25743; speed index 12; quality track 0: 44, track 1: 21, track 2: 48 |
 
 Export (TRY4 pooled and cobol-slr5-try2): 46,664 records, 138 tapemarks, 23,891,968 bytes.
 
@@ -54,9 +53,20 @@ IBM OS/400 (5728-SS1, release 2) distribution, volume 2 of 3. QIC-120; data thro
 
 | Date | Project | Drive | Passes | Tape blocks | Bad | Notes |
 |---|---|---|---|---|---|---|
-| 2026-12-28 | `5728-SS1 R02M00 2 OF 3` | 4100 | survey of 11 tracks | 181,817 | 1,857 after the survey | track 9's numbering re-based (`redecode_pass.py --rebase 9`); re-read plan and exports done afterwards — results to be added |
+| 2026-12-28 | `5728-SS1 R02M00 2 OF 3` | 4100 | 41 (survey, position; no re-reads) | 181,817 | 2,806 (export 08:14) | survey: 1,857 bad; track 9's numbering re-based (`redecode_pass.py --rebase 9`); damage spread over tracks 0 onward (first bad blocks 10775…16189 on track 0, then 17517… on track 1) |
 
 Next: a run on the SLR5, then `compare_projects.py` against this one.
+
+---
+
+## SAVSYS volume 1 (1994)
+
+OS/400 SAVSYS, volume 1, written 1994. The drive reports QIC-120, 15 tracks; all 15 tracks hold data (track 14
+partly), about 17,758 blocks per track. Write-protected.
+
+| Date | Project | Drive | Passes | Tape blocks | Bad | Notes |
+|---|---|---|---|---|---|---|
+| 2026-12-28 | `20261228-181743` | SLR5 | 24 (survey) | ~262,000 | 3,370 after the survey, in 400 regions | 259,612 good + 293 recovered; worst tracks 13 (597 bad), 11 (298), 3; re-reads and export to follow |
 
 ---
 
