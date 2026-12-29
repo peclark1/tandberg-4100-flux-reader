@@ -533,8 +533,13 @@ many reads of that block number there were, how many were CRC-good and how many 
 the blocks rebuilt rather than read cleanly, and every tapemark with its evidence (reads that saw a filemark, of
 them CRC-good, all reads) and the files either side, so a doubtful tapemark inside a file can be checked.
 
-Records in `tape.tap` are 512 bytes by default: QIC-120/150 has only 512-byte blocks on the tape, so a larger
-record size is a choice made at export, not something read from the tape. `tools/export_project.py PROJECT
---record-size N` groups the data between tapemarks into N-byte records, for an image that has to match one made
-with `dd bs=N`.
+**Record size.** QIC-120/150 has only 512-byte blocks on the tape; the host's own block size is not recorded
+there. But IBM standard labels say it: HDR2 gives the block length and EOF1/EOV1 the number of blocks in the file.
+On SAVSYS 1994 volume 2 every data file was exactly (EOF1 block count) x 24,576 bytes. By default
+(`--record-size auto`) the export now writes each labelled data file in its labelled block size (24,576 here),
+labels and unlabelled tapes as 512-byte records; a record containing any bad 512-byte block is flagged bad.
+`--record-size 512` (or any N) gives fixed records instead.
 
+**Label check.** The report compares every labelled file's data length with its trailer (block count x block
+length) and flags a difference, or more than one tape file between a header and its trailer (an extra
+tapemark inside the data).

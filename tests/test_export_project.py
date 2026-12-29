@@ -79,3 +79,26 @@ def test_compare_projects_of_the_same_cartridge(tmp_path):
                         str(tmp_path / "proj"), str(tmp_path / "proj2")], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     assert "same" in r.stdout and "DIFFERENT" not in r.stdout
+
+
+def test_label_sections_and_regroup():
+    """IBM-labelled files: data length checked against the trailer, records rebuilt in the labelled block size
+    (SAVSYS volume 2, 2026-12-29: EOF1 block counts x 24,576 bytes matched every data file exactly)."""
+    from qicflux.assemble import Item
+    from qicrecover.export import label_sections, regroup
+
+    def lab(text):
+        return Item("record", text.ljust(80).encode("cp037") + bytes(432))
+    tm = Item("tapemark")
+    hdr1 = "HDR1QSS1.L2924.A02   SAVSYS00020009000100 94250 999990000000IBMOS400"
+    hdr2 = "HDR2U0204800000"
+    eof1 = "EOF1QSS1.L2924.A02   SAVSYS00020009000100 94250 999990000003IBMOS400"
+    data = [Item("record", bytes([k]) * 512, k == 5) for k in range(12)]       # 3 blocks of 2,048 bytes
+    items = [lab(hdr1), lab(hdr2), tm] + data + [tm, lab(eof1), lab("EOF2U0204800000"), tm, Item("eod")]
+    secs, _ = label_sections(items)
+    assert len(secs) == 1 and secs[0]["block"] == 2048 and secs[0]["count"] == 3 and secs[0]["bytes"] == 6144
+    out = regroup(items, secs, lambda sec: sec["block"])
+    recs = [it for it in out if it.kind == "record"]
+    assert [len(r.data) for r in recs] == [512, 512, 2048, 2048, 2048, 512, 512]
+    assert [r.bad for r in recs] == [False, False, False, True, False, False, False]
+    assert recs[3].data[512:1024] == bytes([5]) * 512

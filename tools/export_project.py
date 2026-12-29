@@ -10,7 +10,7 @@ records and filemarks - is written out:
     PROJECT/export/fileNNN.bin      the data of each tape file (between filemarks), for quick inspection
     PROJECT/export/report.txt       what was used, and every block that is still bad or missing
 
-    python3 tools/export_project.py PROJECT [--passes 1,5,6] [--with-reverse] [--record-size 512]
+    python3 tools/export_project.py PROJECT [--passes 1,5,6] [--with-reverse] [--record-size auto|512|N]
                                     [--also OTHER_PROJECT_OF_THE_SAME_CARTRIDGE ...] [--no-combine]
 
 Other projects of the same cartridge in the same folder are found by themselves (their first 16 blocks match)
@@ -34,7 +34,9 @@ def main():
     ap.add_argument("--passes", help="comma-separated pass ids to use (default: all with a capture)")
     ap.add_argument("--with-reverse", action="store_true",
                     help="also use passes that ran against the track's recording direction")
-    ap.add_argument("--record-size", type=int, default=512)
+    ap.add_argument("--record-size", default="auto",
+                    help="bytes per .tap record; auto (default): each data file in the block size its IBM labels "
+                         "give (HDR2), labels and unlabelled tapes as 512-byte blocks")
     ap.add_argument("--also", action="append", default=None, metavar="PROJECT",
                     help="another project made from the SAME cartridge: its captures count as more reads "
                          "(default: every project in the same folder whose first blocks match is used)")

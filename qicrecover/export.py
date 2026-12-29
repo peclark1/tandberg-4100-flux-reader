@@ -8,7 +8,7 @@ import sqlite3
 import numpy as np
 
 from qicflux import formats as F
-from qicflux.assemble import infer_bad_addresses, merge, logical_150
+from qicflux.assemble import Item, infer_bad_addresses, merge, logical_150
 from qicflux.fluxio import open_flux
 from qicflux.pipeline import decode_capture
 from qicflux.simh import write_tap
@@ -194,7 +194,93 @@ def load_blocks(P, passes=None, with_reverse=False, also=(), log=print, progress
     return blocks, used, cart, fmt
 
 
-def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=print, also=None,
+LABEL_IDS = ("VOL", "HDR", "EOF", "EOV", "UHL", "UTL")
+
+
+def _labels_in(data):
+    """IBM standard labels (EBCDIC, 80 bytes) at the start of a tape file: one per 512-byte QIC block, or packed
+    as 80-byte records."""
+    offs = sorted(set(range(0, min(len(data), 1024), 80)) | set(range(0, min(len(data), 2048), 512)))
+    return [data[i:i + 80].decode("cp037", "replace") for i in offs
+            if data[i:i + 3].decode("cp037", "replace") in LABEL_IDS]
+
+
+def label_sections(items):
+    """Pair each labelled tape file's HDR1/HDR2 with its EOF/EOV labels. Returns, per section: name, file sequence,
+    block length (HDR2/EOF2), the block count in the trailer (EOF1/EOV1), the indices of the data tape files
+    between the header and the trailer, their total bytes, and whether it ends the volume (EOV)."""
+    files, cur = [], []
+    for it in items:
+        if it.kind == "record":
+            cur.append(it)
+        elif it.kind in ("tapemark", "eod"):
+            if cur or it.kind == "tapemark":
+                files.append(cur)
+            cur = []
+    out, sec = [], None
+    for i, recs in enumerate(files):
+        labs = _labels_in(b"".join(r.data for r in recs[:4])) if recs else []
+        kinds = {lb[:4] for lb in labs}
+        if "HDR1" in kinds:
+            h1 = next(lb for lb in labs if lb.startswith("HDR1"))
+            h2 = next((lb for lb in labs if lb.startswith("HDR2")), "")
+            sec = {"name": h1[4:21].strip(), "seq": h1[31:35], "block": int(h2[5:10]) if h2[5:10].isdigit() else
+                   None, "data": [], "bytes": 0, "count": None, "eov": False}
+            if "EOF1" not in kinds and "EOV1" not in kinds:
+                continue
+        if sec is None:
+            continue
+        if kinds & {"EOF1", "EOV1"}:
+            t1 = next(lb for lb in labs if lb[:4] in ("EOF1", "EOV1"))
+            t2 = next((lb for lb in labs if lb[:4] in ("EOF2", "EOV2")), "")
+            sec["count"] = int(t1[54:60]) if t1[54:60].isdigit() else None
+            if sec["block"] is None and t2[5:10].isdigit():
+                sec["block"] = int(t2[5:10])
+            sec["eov"] = t1.startswith("EOV")
+            c = sec["count"]
+            if sec["block"] is None and c and sec["bytes"] % c == 0 and (sec["bytes"] // c) % 512 == 0:
+                sec["block"], sec["inferred"] = sec["bytes"] // c, True      # no HDR2: from an exact fit only
+            out.append(sec)
+            sec = None
+        elif not labs:
+            sec["data"].append(i)
+            sec["bytes"] += sum(len(r.data) for r in recs)
+    return out, files
+
+
+def regroup(items, sections, size_of):
+    """Records of the data files cut to the block length their labels give (size_of(section) -> bytes or None).
+    QIC has only 512-byte blocks on the tape; the host's larger blocks are restored from the labels."""
+    target = {}
+    for sec in sections:
+        n = size_of(sec)
+        if n and n % 512 == 0 and n > 512:
+            for i in sec["data"]:
+                target[i] = n
+    out, fi, pend = [], 0, []            # pend: 512-byte records waiting to be joined
+
+    def flush(final):
+        n = target.get(fi)
+        while pend and (final or sum(len(r.data) for r in pend) >= n):
+            take, size = [], 0
+            while pend and size < n:
+                take.append(pend.pop(0))
+                size += len(take[-1].data)
+            out.append(Item("record", b"".join(r.data for r in take), any(r.bad for r in take)))
+    for it in items:
+        if it.kind == "record" and fi in target:
+            pend.append(it)
+            flush(False)
+            continue
+        if it.kind != "record":
+            flush(True)
+            if it.kind == "tapemark":
+                fi += 1
+        out.append(it)
+    return out
+
+
+def export_project(P, passes=None, with_reverse=False, record_size="auto", log_fn=print, also=None,
                    auto_combine=True, auto_repair=True, progress=None):
     """Decode the project's captures, merge, and write export/tape.tap, export/fileNNN.bin and
     export/report.txt. Returns a dict with the paths and counts. `also`: other project folders made from the
@@ -269,7 +355,29 @@ def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=p
     lo, hi = min(by), max(by)
     bad = [x for x in range(lo, hi + 1) if x not in by or not (by[x].crc_ok or by[x].filemark)]
     log(f"merged: tape blocks {lo}..{hi}, {len(by)} present, {len(bad)} bad or missing")
-    items = logical_150(by, record_size, log=lambda *x: None)
+    items = logical_150(by, 512 if record_size == "auto" else int(record_size), log=lambda *x: None)
+    sections, _ = label_sections(items)
+    checks = []
+    for sec in sections:
+        exp = sec["count"] * sec["block"] if sec["count"] is not None and sec["block"] else None
+        ok = exp is not None and exp == sec["bytes"]
+        note = ("matches" if ok else
+                f"DIFFERS by {sec['bytes'] - exp:+,} bytes" if exp is not None else "no block length/count in labels")
+        extra = (f"; {len(sec['data'])} tape files between its header and trailer (expected 1): extra tapemark(s) "
+                 "inside the data" if len(sec["data"]) > 1 else "")
+        checks.append(f"  file {sec['seq']} {sec['name']}: {sec['bytes']:,} bytes; trailer "
+                      f"{'EOV1' if sec['eov'] else 'EOF1'} {sec['count']} blocks x {sec['block']} = "
+                      f"{exp if exp is None else format(exp, ',')} - {note}{extra}")
+    if checks:
+        log("label check (data length against the trailer's block count):")
+        for c in checks:
+            log(c)
+    if record_size == "auto":
+        sizes = {sec["block"] for sec in sections if sec["block"]}
+        if sizes:
+            items = regroup(items, sections, lambda sec: sec["block"])
+            log(f"records: data files written in their labelled block size ({', '.join(map(str, sorted(sizes)))} "
+                "bytes), labels as 512-byte blocks; a record holding any bad 512-byte block is flagged bad")
     tap = os.path.join(out, "tape.tap")
     st = write_tap(tap, items, mark_bad=True)
     log(f"wrote {tap}: {st}")
@@ -286,8 +394,7 @@ def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=p
                 with open(fn, "wb") as f:
                     f.write(cur)
                 end = it.addrs[0] - 1 if it.kind == "tapemark" and it.addrs else hi
-                labels = [cur[i:i + 80].decode("cp037", "replace") for i in range(0, min(len(cur), 1024), 80)
-                          if cur[i:i + 3].decode("cp037", "replace") in ("VOL", "HDR", "EOF", "EOV", "UHL", "UTL")]
+                labels = _labels_in(bytes(cur))
                 files.append((n, first, end, len(cur), labels))
                 log(f"{os.path.basename(fn)}: {len(cur):,} bytes" +
                     (f"  {labels[0][:4]} {labels[0][4:21].strip()}" if labels else ""))
