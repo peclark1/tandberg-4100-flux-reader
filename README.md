@@ -109,6 +109,7 @@ sg3-utils (drive scripts), sigrok-cli.
 | `tools/make_adapter_svgs.py` | regenerates the service-port wiring diagrams (`docs/service-port-*.svg`) |
 | `firmware/qicflux_t41/` | Teensy 4.1 timestamp capturer (reference design, untested) |
 | `data/` | real captures (xz), drive dumps, firmware images, reference file, decoded `.tap` + reports |
+| `docs/ROADMAP.md` | ideas parked for later: inspect-in-place (needs a firmware change), Pico edge capture, 4120 recovery |
 | `docs/TAPES.md` | **tape read results**: every cartridge, every run (drive, passes, bad blocks), cross-drive comparisons |
 | `docs/` | design, bring-up, capture results, drive analysis, read-retry control, QFX format, photos, showcase |
 

@@ -19,6 +19,7 @@ import time
 from dataclasses import dataclass, field, asdict
 from typing import Callable, Dict, List, Optional
 
+from . import condition as cond
 from .drive import FORWARD, REVERSE, Cartridge, DriveBackend, DriveError, offset_choices
 
 UNREAD, GOOD, RECOVERED, BAD, BLANK = 0, 1, 2, 3, 4
@@ -40,6 +41,7 @@ class Paused(Stopped):
 # Read speed 90 in/s; the position counter is about 0.155 in per count (from ~2.68 counts per block).
 # Used only for time estimates.
 COUNTS_PER_S = 90 / 0.155
+INCH_PER_COUNT = 0.155
 
 
 @dataclass
@@ -72,6 +74,10 @@ class Settings:
     whole_track_tracks: str = ""      # comma-separated tracks always re-read whole (overrides "auto"/"never")
     whole_track_min_regions: int = 8  # auto: this many damaged regions on a track -> whole-track passes
     whole_track_travel_frac: float = 0.75  # auto: ... or region passes travelling this fraction of whole passes
+    condition_monitor: bool = True    # compare timing quality with earlier reads of the same blocks; pause on a drop
+    condition_drop_points: float = 4.0  # a drop counts when the median falls by at least this many points...
+    condition_drop_frac: float = 0.20   # ...and by at least this fraction
+    first_look_frac: float = 0.05     # first look: this fraction of track 0 from BOT
     multipass_max_shared: int = 2     # bytes lost in every reading that the CRC search can still resolve
     poll_s: float = 0.25
 
@@ -135,6 +141,13 @@ class Engine:
         self.alignment = {}            # "track:start" -> last alignment result for that region
         self.last_readings = []
         self.ctx = None
+        self.qhist = {}                # (track, addr) -> [first, latest] timing quality of clean reads at offset 0
+        self.survey_q = {}             # track -> median timing quality of its survey pass (condition monitor)
+        self.condition = None          # the condition monitor's last warning (until acknowledged)
+        self.last_quality = None       # last pass: quality now vs before on the blocks read cleanly both times
+        self.first_look_result = None
+        self.last_pos = None           # last known head position (counts), for estimates without asking the drive
+        self._qmap = None              # (pass_count, data) cache for the quality layer
         self.act = {"event": "activity", "phase": "idle", "headline": "Idle", "sub": ""}
         self.motion_log = open(os.path.join(project_dir, "motion.log"), "a")
         self._load()
@@ -169,6 +182,7 @@ class Engine:
                 "track_cal": {str(k): v for k, v in self.track_cal.items()},
                 "fingerprint": self.fingerprint,
                 "pos_profile": self.pos_profile,
+                "condition": self.condition, "first_look": self.first_look_result,
                 "regions": [asdict(r) for r in self.regions]}
         with open(os.path.join(self.dir, "project.json"), "w") as f:
             json.dump(meta, f, indent=1)
@@ -194,8 +208,26 @@ class Engine:
         self.fingerprint = meta.get("fingerprint")
         self.pos_profile = meta.get("pos_profile") or []
         self.regions = [Region(**r) for r in meta.get("regions", [])]
-        for (track, addr, ok, bad, src) in self.db.execute("select track, addr, ok, bad, source from readings"):
+        self.condition = meta.get("condition")
+        self.first_look_result = meta.get("first_look")
+        surv = {}
+        for (track, addr, ok, bad, src, q, off, kind, pid) in self.db.execute(
+                "select r.track, r.addr, r.ok, r.bad, r.source, coalesce(r.quality, -1), "
+                "coalesce(p.head_offset, 0), p.kind, r.pass_id from readings r left join passes p "
+                "on p.id = r.pass_id order by r.rowid"):
             self._merge(track, addr, bool(ok), json.loads(bad), src)
+            if ok and q >= 0 and not off:
+                h = self.qhist.get((track, addr))
+                if h is None:
+                    self.qhist[(track, addr)] = [q, q]
+                else:
+                    h[1] = q
+                if kind == "survey":
+                    surv.setdefault(track, {}).setdefault(pid, []).append(q)
+        for t, by_pass in surv.items():
+            first = by_pass[min(by_pass)]
+            if len(first) >= cond.Limits.min_blocks:
+                self.survey_q[t] = cond.median(first)
         self.pass_count = self.db.execute("select count(*) from passes").fetchone()[0]
         if self.cart:
             bpt = self.cart.blocks_per_track
@@ -265,7 +297,7 @@ class Engine:
         kind, r = ctx.get("kind"), ctx.get("region")
         if addr is None:
             return "Outside the recorded area (leader / end zone)"
-        if kind == "survey":
+        if kind in ("survey", "first_look"):
             return f"Reading block {addr:,}"
         if kind == "align":
             s_lo, s_hi = ctx["sample"]
@@ -389,6 +421,7 @@ class Engine:
         """One non-stop pass per track, in the track's own direction, end to end."""
         self._need_cart()
         self._check_slip_lock()
+        self._check_condition()
         self.stop_flag.clear()
         self.pause_flag.clear()
         self.interrupted = None
@@ -435,7 +468,7 @@ class Engine:
             self.log("survey paused between tracks")
             self.interrupted = "survey"
             self._set_state("paused")
-            self._activity("paused", "Paused", "Paused between tracks. Continue the survey when ready.")
+            self._pause_note("Paused between tracks. Continue the survey when ready.")
         except Stopped:
             self.log("survey stopped by user", "warn")
             self.interrupted = "survey"
@@ -736,6 +769,7 @@ class Engine:
     def run_plan(self):
         self._need_cart()
         self._check_slip_lock()
+        self._check_condition()
         self.stop_flag.clear()
         self.pause_flag.clear()
         self.interrupted = None
@@ -791,7 +825,7 @@ class Engine:
             self.log("re-reads paused between passes")
             self.interrupted = "run_plan"
             self._set_state("paused")
-            self._activity("paused", "Paused", "Paused between passes. Run plan to continue where it left off.")
+            self._pause_note("Paused between passes. Run plan to continue where it left off.")
         except Stopped:
             self.log("re-read stopped by user", "warn")
             self.interrupted = "run_plan"
@@ -849,6 +883,7 @@ class Engine:
         a tape slip: after other stops (e.g. the capture died) the counter is still right, and the wind to
         BOT and back would only add wear."""
         self._need_cart()
+        self._check_condition()
         if rezero is None:
             rezero = bool(self.slip_lock)
         what = self.interrupted
@@ -916,6 +951,7 @@ class Engine:
     def _manual_region(self, region_id):
         self._need_cart()
         self._check_slip_lock()
+        self._check_condition()
         r = self._region_by_id(int(region_id))
         if r is None:
             raise Interlock(f"region {region_id} no longer exists - the map was rebuilt; select it again")
@@ -1001,7 +1037,7 @@ class Engine:
                          + (f"{v['median']:.1f}, p10 {v['p10']:.1f}" if v["median"] is not None else "n/a")
                          + f" over {v['n']} good blocks, {v['bad']} failed, {v['missing']} with missing pulses")
         except Paused:
-            self._activity("paused", "Paused", "Alignment sweep paused; measured offsets are kept.")
+            self._pause_note("Alignment sweep paused; measured offsets are kept.")
         except Stopped:
             self._activity("stopped", "Stopped", "Tape stopped; measured offsets are kept.")
         except Interlock as e:
@@ -1068,7 +1104,7 @@ class Engine:
         return best, plateau, {"low": i > 0, "high": j < len(order) - 1}
 
     def manual_reread(self, region: int, direction: str = "auto", offset: int = 0, passes: int = 1,
-                      alternate: bool = True, confirm_over_budget: bool = False):
+                      alternate: bool = False, confirm_over_budget: bool = False):
         """Re-read one region with chosen settings. Same gentle motion as the plan: run-up, one smooth
         pass through, carry on past, rests in between."""
         r = self._manual_region(region)
@@ -1100,7 +1136,7 @@ class Engine:
                 if self._unrecovered(r) == 0:
                     break
         except Paused:
-            self._activity("paused", "Paused", "Manual re-read paused between passes.")
+            self._pause_note("Manual re-read paused between passes.")
         except Stopped:
             self._activity("stopped", "Stopped", "Tape stopped.")
         except Interlock as e:
@@ -1113,7 +1149,244 @@ class Engine:
                            f"Region blocks {first:,}-{last:,}: {still} still bad after {done} pass"
                            f"{'es' if done != 1 else ''}")
         return {"passes": done, "recovered": start_bad - still, "still_bad": still,
-                "summary": self.summary()}
+                "quality": self.last_quality, "summary": self.summary()}
+
+    def manual_track(self, track: int, passes: int = 1, offset: int = 0, confirm_over_budget: bool = False):
+        """Re-read one whole track by hand: from its start to its end in the track's own direction, as in the
+        survey. Counts as one attempt for every damaged region on it."""
+        self._need_cart()
+        self._check_slip_lock()
+        self._check_condition()
+        t = int(track)
+        if not 0 <= t < self.cart.tracks or t in self.track_blank:
+            raise Interlock(f"track {t} has no data")
+        regs = [r for r in self.regions if r.track == t and self._unrecovered(r) > 0]
+        if not regs:
+            raise Interlock(f"track {t} has no damaged blocks left")
+        offset = int(offset)
+        if offset not in self.offsets_available():
+            raise Interlock(f"head offset {offset:+d} is not available on this drive")
+        passes = max(1, min(5, int(passes)))
+        over = [r for r in regs if r.passes + passes > r.budget]
+        if over and not confirm_over_budget:
+            raise Interlock(f"{len(over)} of the {len(regs)} damaged regions on track {t} would go over their wear "
+                            "budget (confirm to continue)")
+        d = self.cart.direction(t)
+        start_bad = sum(self._unrecovered(r) for r in regs)
+        self.stop_flag.clear()
+        self.pause_flag.clear()
+        done = 0
+        try:
+            for k in range(passes):
+                self._check_stop()
+                self._check_pause()
+                live = [r for r in regs if self._unrecovered(r) > 0]
+                if not live:
+                    break
+                self._set_state("rereading", f"manual: whole track {t}")
+                self._activity("reread", f"Manual re-read: whole track {t}",
+                               f"{sum(self._unrecovered(r) for r in live):,} bad blocks in {len(live)} regions, one "
+                               f"continuous pass {d}, head " + (f"offset {offset:+d}" if offset else "on track centre"),
+                               done=k + 1, total=passes)
+                self._reread_track(t, live, d, offset=offset)
+                done += 1
+                self._save()
+        except Paused:
+            self._pause_note("Manual re-read paused between passes.")
+        except Stopped:
+            self._activity("stopped", "Stopped", "Tape stopped.")
+        except Interlock as e:
+            self._interlocked(None, e)
+        still = sum(self._unrecovered(r) for r in regs)
+        self.build_map()
+        if done:
+            self._activity("done", f"Track {t} re-read: {start_bad - still:,} of {start_bad:,} recovered",
+                           f"{still:,} still bad after {done} whole-track pass{'es' if done != 1 else ''}")
+        self._set_state("ready")
+        return {"passes": done, "recovered": start_bad - still, "still_bad": still,
+                "quality": self.last_quality, "summary": self.summary()}
+
+    def estimate_read(self, region: Optional[int] = None, track: Optional[int] = None, passes: int = 1):
+        """What a manual read would cost the tape: travel (approach included), motor starts, time with rests.
+        Uses the last known head position; the drive is not asked."""
+        if not self.cart:
+            return None
+        passes = max(1, min(10, int(passes)))
+        L, cpb = self.cart.track_length, self.cart.counts_per_block
+        here = self.last_pos if self.last_pos is not None else -120.0
+        motions = []
+        if region is not None:
+            r = self._region_by_id(int(region))
+            if r is None:
+                return None
+            d = self.cart.direction(r.track)
+            lo = max(self.s.end_zone_counts, r.start - self.s.reread_runup_counts)
+            hi = min(L - self.s.end_zone_counts, r.end + self.s.reread_runup_counts)
+            stage, finish = ((lo, hi + self.s.reread_margin_counts) if d == FORWARD
+                             else (hi, lo - self.s.reread_margin_counts))
+            near = cpb * 4
+        else:
+            d = self.cart.direction(int(track))
+            stage, finish = (-120.0, float(L)) if d == FORWARD else (float(L - 100), -120.0)
+            near = 2 * self.s.end_zone_counts
+        for _ in range(passes):
+            if abs(here - stage) > near:
+                motions.append((here, stage))
+            motions.append((stage, finish))
+            here = finish
+        travel = sum(abs(b - a) for a, b in motions)
+        secs, last = travel / COUNTS_PER_S, self.last_direction
+        for a, b in motions:
+            dr = FORWARD if b > a else REVERSE
+            secs += self.s.reverse_rest_s if last and dr != last else self.s.min_rest_s
+            last = dr
+        return {"travel_counts": round(travel), "feet": round(travel * INCH_PER_COUNT / 12),
+                "starts": len(motions), "seconds": round(secs)}
+
+    def first_look(self):
+        """A short read of the start of track 0 before the survey: is the tape fit for a full pass? Reads
+        Settings.first_look_frac of the track from BOT, stops, and reports what it saw; the operator then looks
+        at the brake band and the head before committing the tape to a survey."""
+        self._need_cart()
+        self._check_slip_lock()
+        self._check_condition()
+        self.stop_flag.clear()
+        self.pause_flag.clear()
+        t, d = 0, self.cart.direction(0)
+        n_blocks = max(200, int(self.cart.blocks_per_track * self.s.first_look_frac))
+        end = self.cart.lead_in + n_blocks * self.cart.counts_per_block
+        try:
+            if self.b.position() > self.s.end_zone_counts:
+                self.ctx = {"kind": "position"}
+                self._pass("position", t, REVERSE, None, None, reason="wind to BOT for the first look")
+            self._set_state("first-look", "track 0")
+            self._activity("survey", "First look - start of track 0",
+                           f"About {n_blocks:,} blocks from BOT, one smooth pass, then the tape stops")
+            self.ctx = {"kind": "first_look"}
+            self._pass("first_look", t, d, None, end, reason="first look at the start of track 0")
+        except Stopped:
+            self._activity("stopped", "Stopped", "Tape stopped.")
+            return {"stopped": True, "summary": self.summary()}
+        except Interlock as e:
+            self._interlocked(None, e)
+            return {"error": str(e), "summary": self.summary()}
+        rds = self.last_readings
+        good = [r for r in rds if r.ok]
+        qs = [r.quality for r in good if r.quality >= 0]
+        res = {"read": len(rds), "good": len(good), "bad": len(rds) - len(good),
+               "quality": round(cond.median(qs), 1) if qs else None,
+               "missing_per_block": round(sum(r.missing_pulses for r in rds) / len(rds), 2) if rds else None,
+               "feet": round(abs(end + 120) * INCH_PER_COUNT / 12)}
+        self.first_look_result = res
+        self._save()
+        self.build_map() if self.regions else None
+        q = f", timing quality {res['quality']:.0f}" if res["quality"] is not None else ""
+        self.log(f"first look: {res['read']:,} blocks read, {res['bad']} bad{q}")
+        self._set_state("ready")
+        self._activity("done", f"First look: {res['read']:,} blocks, {res['bad']} bad" + q,
+                       "The tape is stopped near the start of track 0. Look at the brake band for oxide (it shows "
+                       "there first) and, if you want to, wipe the head and look at the swab. If you take the "
+                       "cartridge out, run Setup again after putting it back: the drive rewinds it when it goes "
+                       "in.")
+        return {**res, "summary": self.summary()}
+
+    # ------------------------------------------------------------------ condition monitor
+    def _limits(self):
+        return cond.Limits(drop_points=self.s.condition_drop_points, drop_frac=self.s.condition_drop_frac)
+
+    def _watch_quality(self, kind, track, offset, rds, pid):
+        """After each pass: compare the timing quality of blocks read cleanly before with this read of them,
+        keep the history up to date, and pause the work if the tape or head is getting worse."""
+        self.last_quality = None
+        if offset:                       # off the track centre a block scores lower anyway: not comparable
+            return
+        lim = self._limits()
+        good = [r for r in rds if r.ok and r.quality >= 0 and r.track == track]
+        with self.blocks_lock:
+            hist = {r.addr: self.qhist.get((track, r.addr)) for r in good}
+        prev = [(r.position, r.addr, hist[r.addr][1], r.quality) for r in good if hist[r.addr]]
+        c, since = None, ""
+        if prev:
+            c = cond.compare(prev, lim)
+            since = "the previous read of the same blocks"
+            if c:
+                self.last_quality = {"n": c["n"], "before": c["before"], "now": c["now"]}
+                self.log(f"pass {pid}: timing quality {c['now']:.0f} on {c['n']:,} blocks read cleanly before "
+                         f"(previous read {c['before']:.0f})")
+                if not c["warn"]:
+                    c2 = cond.compare([(p, a, hist[a][0], q) for p, a, _, q in prev], lim)
+                    if c2 and c2["warn"]:
+                        c, since = c2, "the first read of the same blocks"
+        elif kind == "survey" and len(good) >= lim.min_blocks:
+            qm = cond.median([r.quality for r in good])
+            d = self.cart.direction(track)
+            ref = [(t, q) for t, q in self.survey_q.items() if t != track and self.cart.direction(t) == d][:2]
+            self.survey_q.setdefault(track, qm)
+            c = cond.compare_tracks(qm, [q for _, q in ref], lim)
+            since = "track" + ("s " if len(ref) > 1 else " ") + " and ".join(str(t) for t, _ in ref) + \
+                " (the first surveyed in this direction)"
+            if c:
+                self.last_quality = {"n": len(good), "before": c["before"], "now": c["now"]}
+        with self.blocks_lock:
+            for r in good:
+                h = self.qhist.get((track, r.addr))
+                if h is None:
+                    self.qhist[(track, r.addr)] = [r.quality, r.quality]
+                else:
+                    h[1] = r.quality
+        if c and c["warn"] and self.s.condition_monitor:
+            text = cond.advice(c, track, since)
+            self.condition = {**c, "track": track, "pass": pid, "since": since, "text": text, "acked": False}
+            self.log("condition monitor: " + text, "warn")
+            self.emit({"event": "condition", **self.condition})
+            self.pause_flag.set()        # the work stops after this pass (the survey: before the next track)
+
+    def _check_condition(self):
+        c = self.condition
+        if c and not c.get("acked"):
+            raise Interlock(f"the condition monitor saw timing quality fall on track {c['track']} (pass {c['pass']}):"
+                            " check the head and the tape, then confirm to continue")
+
+    def ack_condition(self):
+        if self.condition and not self.condition.get("acked"):
+            self.condition["acked"] = True
+            self.log("condition warning acknowledged: head and tape checked by the operator")
+            self._save()
+        return self.summary()
+
+    def _pause_note(self, text):
+        c = self.condition
+        if c and not c.get("acked"):
+            where = (f"around blocks {c['blocks'][0]:,}-{c['blocks'][1]:,}" if c.get("blocks")
+                     else "all along the pass")
+            self._activity("condition", "Paused: check the head and the tape",
+                           f"Timing quality on track {c['track']} fell from {c['before']:.0f} to {c['now']:.0f}, "
+                           f"{where}. See the warning above the map.")
+        else:
+            self._activity("paused", "Paused", text)
+
+    def _quality_layer(self, bins=600):
+        """Median timing quality of the latest clean read, in equal stretches of block numbers per track; 'ref' is
+        the tape's typical quality (median of every block's latest clean read), which the map colours against."""
+        key = (self.pass_count, bins, self.cart.blocks_per_track)
+        if self._qmap and self._qmap[0] == key:
+            return self._qmap[1]
+        bpt = self.cart.blocks_per_track
+        size = max(1, math.ceil(bpt / bins))
+        n = math.ceil(bpt / size)
+        with self.blocks_lock:
+            items = list(self.qhist.items())
+        acc = {}
+        for (t, a), (_, last) in items:
+            acc.setdefault((t, a // size), []).append(last)
+        allq = sorted(last for _, (_, last) in items)
+        tracks = [[-1.0] * n for _ in range(self.cart.tracks)]
+        for (t, k), v in acc.items():
+            if 0 <= t < self.cart.tracks and 0 <= k < n:
+                tracks[t][k] = round(cond.median(v), 1)
+        data = {"bin": size, "ref": allq[len(allq) // 2] if allq else None, "tracks": tracks}
+        self._qmap = (key, data)
+        return data
 
     def _reread(self, r: Region, direction, attempt=1, offset=0):
         """Approach from a run-up outside the region, pass through, carry on past it."""
@@ -1133,7 +1406,7 @@ class Engine:
                    offset=offset)
         self._block_results(r, before, attempt, direction, offset)
 
-    def _reread_track(self, t, regs, direction):
+    def _reread_track(self, t, regs, direction, offset=0):
         """Whole-track re-read: from the track's start to its end in one pass, as in the survey. Counts as one
         attempt for every region on the track."""
         start_end = -120.0 if direction == FORWARD else float(self.cart.track_length - 100)
@@ -1143,7 +1416,7 @@ class Engine:
             self._pass("position", t, back, None, None, reason=f"wind to the start of track {t}")
         before = self._snapshot()
         self.ctx = {"kind": "reread"}
-        self._pass("reread", t, direction, None, None, reason=f"whole-track re-read of track {t}")
+        self._pass("reread", t, direction, None, None, reason=f"whole-track re-read of track {t}", offset=offset)
         items = []
         for r in regs:
             r.passes += 1
@@ -1291,6 +1564,7 @@ class Engine:
                                             (direction == REVERSE and pos <= end)):
                         ended = "target reached"
                         break
+                    self.last_pos = pos
                     if time.time() - last_emit > 0.1:
                         addr = self._addr_at(track, pos)
                         ev = {"event": "head", "track": track, "pos": pos, "direction": direction, "pass": pid,
@@ -1307,6 +1581,7 @@ class Engine:
             finally:
                 self.b.stop()
                 p1 = self.b.position()
+                self.last_pos = p1
                 cap = self.b.stop_capture()
                 self.last_motion_end = self.b.now()
                 self.last_direction = direction
@@ -1328,6 +1603,7 @@ class Engine:
                                       None if math.isnan(getattr(r, "counter", float("nan")))
                                       else float(r.counter)) for r in rds])
                 self.db.commit()
+            self._watch_quality(kind, track, offset, rds, pid)
             if region is not None:
                 region.passes += 1
             for rr in self.regions:
@@ -1346,7 +1622,7 @@ class Engine:
                 self.log(f"track {track}: {note}", "warn")
             if direction == FORWARD and getattr(self.b, "end_side", None) == "EOT":
                 self._learn_size(ended_at_eot=p1)
-            self._slip_check(rds, track)
+            self._slip_check(rds, track, learn=kind != "first_look")
             self._follow_survey_frame(rds, track)
             if hasattr(self.b, "track_cal"):
                 self.track_cal = self.b.track_cal()
@@ -1459,7 +1735,7 @@ class Engine:
             self.log(f"track {track}: positions re-referenced by {off:+.0f} counts to where the survey saw the "
                      "blocks")
 
-    def _slip_check(self, rds, track):
+    def _slip_check(self, rds, track, learn=True):
         """Tape slip shows as the counter drifting against the blocks passing the head. The reference for each
         block is where the survey saw it (seen_at), else the nominal layout. Nominal positions are off after
         rewritten blocks - a block that failed read-after-write is written again further on, shifting every
@@ -1489,7 +1765,7 @@ class Engine:
             limit = max(limit, self.s.slip_limit_counts + self.s.first_read_limit_frac * span)
         drift = abs(med(res[-k:]) - med(res[:k]))
         learn_at = 20 + 0.01 * span                    # spacing is learned from 1 %, well below the slip limit
-        if basis == "the nominal layout" and drift > learn_at and not self.spacing_learned:
+        if basis == "the nominal layout" and drift > learn_at and not self.spacing_learned and learn:
             # The nominal spacing is the scratch tape's. A tape written by another drive can be spaced a few
             # percent differently all along (2026-12-27: +2.7 % over a whole track) - a property of the whole
             # cartridge, the same on every track, where slip comes and goes. So the first track's spacing
@@ -1579,10 +1855,12 @@ class Engine:
                                                            for t in range(self.cart.tracks)),
                 "plan_total": len(self.plan),
                 "plan_pending": sum(1 for p in self.plan if p["status"] == "pending"),
+                "condition": self.condition if self.condition and not self.condition.get("acked") else None,
+                "first_look": self.first_look_result,
                 "unrecovered": sum(1 for st in self._snapshot().values() if st == BAD)}
 
-    def map_data(self):
-        """Run-length encoded block states per track for the GUI."""
+    def map_data(self, quality: bool = False):
+        """Run-length encoded block states per track for the GUI (and the timing-quality layer if asked)."""
         if not self.cart:
             return {"cartridge": None}
         snap = self._snapshot()
@@ -1608,4 +1886,4 @@ class Engine:
             r.unrecovered = self._unrecovered(r, snap)
         return {"cartridge": self.cart.to_dict(), "rows": rows,
                 "regions": [r.to_dict() for r in self.regions], "plan": self.plan, "summary": self.summary(),
-                "alignment": self.alignment}
+                "alignment": self.alignment, **({"quality": self._quality_layer()} if quality else {})}

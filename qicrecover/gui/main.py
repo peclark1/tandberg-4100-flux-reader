@@ -52,14 +52,16 @@ GUIDE = {
           "brake-band zone near the start of the tape.</p>"
           f"<p style='color:{T.MUTED}'>Hover any block for its read history; click a region to select it.</p>"),
     PLAN: ("Planning the re-reads", "<p>Each damaged region gets a few extra passes within a wear budget, "
-           "alternating direction and, if the drive can, moving the head slightly off centre on later attempts."
+           "in the track's own direction and, if the drive can, moving the head slightly off centre on later "
+           "attempts."
            "</p><p>Passes start from a run-up and carry on past the region, so the tape never stops or reverses on "
            "a bad spot.</p><p>A track with damage all along it is re-read in whole passes instead, start to end in "
            "one go: one start and stop rather than one per region.</p>"),
     REREAD: ("What happens next", "<ol style='margin-left:-20px'><li>The tape is wound to a run-up point before "
              "a damaged region.</li><li>The region is read in one smooth pass, carrying on past it.</li><li>The tape "
              "rests between passes, longer before reversing.</li></ol>"
-             f"<p style='color:{T.MUTED}'>Each attempt and the result for every damaged block appear here.</p>"),
+             f"<p style='color:{T.MUTED}'>Each attempt and the result for every damaged block appear here. Tick "
+             "<b>Manual</b> to choose the next read yourself.</p>"),
     EXPORT: ("Finishing", "<p>Write the recovery report into the project folder. The project keeps every capture, "
              "so you can come back and re-read more later.</p>"),
 }
@@ -82,6 +84,15 @@ def fmt_eta(seconds):
     if m < 90:
         return f"about {m:.0f} min"
     return f"about {m / 60:.1f} h"
+
+
+MOTION_CMDS = {"survey", "run_plan", "retry", "manual_reread", "manual_track", "measure_alignment", "first_look"}
+MANUAL_GUIDE = ("<p>Choose what to read next on the map:</p><ul style='margin-left:-20px'><li>click a damaged "
+                "region (red) to re-read it,</li><li>or click a track number to read the whole track.</li></ul>"
+                "<p>The card shows what the read will cost the tape before you start, and what it recovered "
+                "after. <b>Timing quality</b> above the map shows where the tape reads weakest.</p>"
+                f"<p style='color:{T.MUTED}'>Every read uses the same gentle motion and safety rules as the plan. "
+                "Untick Manual to go back to the plan.</p>")
 
 
 class FitStack(QWidget):
@@ -119,6 +130,8 @@ class MainWindow(QMainWindow):
         self.current = SETUP
         self.reached_plan = False
         self.exported = False
+        self.sel_track = None
+        self.asked_after_look = False
         self.moving = False
         self.setWindowTitle("QIC tape recovery" + (" - simulated drive" if sim else ""))
         self.resize(1440, 920)
@@ -162,6 +175,19 @@ class MainWindow(QMainWindow):
         self.stepper = Stepper(STEPS)
         self.stepper.stepClicked.connect(self.go)
         outer.addWidget(self.stepper)
+        self.cond_bar = QFrame()
+        self.cond_bar.setObjectName("condbar")
+        self.cond_bar.setStyleSheet("QFrame#condbar{background:#3A2E14;border-bottom:1px solid #5A4520}")
+        cb = QHBoxLayout(self.cond_bar)
+        cb.setContentsMargins(20, 8, 20, 8)
+        cb.setSpacing(14)
+        self.cond_lbl = label("", rich=True, wrap=True)
+        self.cond_lbl.setStyleSheet(f"color:{T.TEXT};font-size:13px")
+        cb.addWidget(self.cond_lbl, 1)
+        self.cond_btn = button("Checked: continue", self.ack_condition, name="small")
+        cb.addWidget(self.cond_btn)
+        self.cond_bar.hide()
+        outer.addWidget(self.cond_bar)
 
         # ---- body: map card | right column
         body = QHBoxLayout()
@@ -175,12 +201,21 @@ class MainWindow(QMainWindow):
         mh.addWidget(label("Tape map", "h3"))
         mh.addWidget(label("rows = tracks, left to right = position along the tape", "muted"))
         mh.addStretch(1)
+        self.mode_btns = {}
+        for key, text in (("status", "Status"), ("quality", "Timing quality")):
+            b = button(text, lambda _=False, k=key: self.set_map_mode(k), name="small")
+            b.setCheckable(True)
+            b.setChecked(key == "status")
+            self.mode_btns[key] = b
+            mh.addWidget(b)
+        mh.addSpacing(8)
         self.stats_lbl = label("", rich=True)
         mh.addWidget(self.stats_lbl)
         mapcard.lay.addLayout(mh)
         self.map = TapeMap()
         self.map.regionSelected.connect(self.show_region)
         self.map.regionCleared.connect(self.map_hint_hide)
+        self.map.trackSelected.connect(self.show_track)
         self.map.hoverBlocks.connect(self.on_hover_blocks)
         mapcard.lay.addWidget(self.map, 1)
         lg = QHBoxLayout()
@@ -189,9 +224,11 @@ class MainWindow(QMainWindow):
             (T.GOOD, "good"), (T.RECOVERED, "recovered"), (T.BAD, "bad"), (T.TRACK, "not read yet")))
         legend += (f"&nbsp;&nbsp;&nbsp;&nbsp;<span style='color:#4A505B'>┅</span>&nbsp;no data"
                    f"&nbsp;&nbsp;&nbsp;&nbsp;<span style='color:{T.SELECT}'>▢</span>&nbsp;selected region")
-        lg.addWidget(label(f"<span style='color:{T.MUTED};font-size:12px'>{legend}</span>", rich=True))
+        self.legend_status = f"<span style='color:{T.MUTED};font-size:12px'>{legend}</span>"
+        self.legend_lbl = label(self.legend_status, rich=True)
+        lg.addWidget(self.legend_lbl)
         lg.addStretch(1)
-        lg.addWidget(label("Hover a block for its read history · click a region to select it", "muted"))
+        lg.addWidget(label("Hover: read history · click a region or a track number", "muted"))
         mapcard.lay.addLayout(lg)
         self.region_bar = QFrame()
         self.region_bar.setObjectName("regionbar")
@@ -343,13 +380,24 @@ class MainWindow(QMainWindow):
 
     def page_survey(self):
         self.survey_checks = label("", "body", rich=True)
-        self.survey_btn = self._action("Start survey pass", lambda: self.action_or_pause("survey"))
+        self.survey_btn = self._action("Start survey pass", self.do_survey)
         self.survey_eta = label("", "muted", wrap=True)
         self.survey_eta.setAlignment(Qt.AlignHCenter)
         self.survey_result = label("", "body", wrap=True, rich=True)
+        self.look_box = QWidget()
+        lb = QVBoxLayout(self.look_box)
+        lb.setContentsMargins(0, 4, 0, 0)
+        lb.setSpacing(6)
+        lb.addWidget(label("First look", "h3"))
+        lb.addWidget(label("Before committing the tape to a full survey: read the first few percent of track 0, "
+                           "stop, and look at the brake band and the head.", "muted", wrap=True))
+        self.look_btn = button("First look", lambda: self.run_action("first_look"))
+        lb.addWidget(self.look_btn)
+        self.look_lbl = label("", "body", wrap=True, rich=True)
+        lb.addWidget(self.look_lbl)
         return self._page("One continuous pass along each track, with the capture running the whole time. No drive "
                           "retries, no back-and-forth over bad spots.", self.survey_checks, self.survey_btn,
-                          self.survey_eta, self.survey_result)
+                          self.survey_eta, self.survey_result, self.look_box)
 
     def page_map(self):
         self.map_text = label("Run the survey first.", "body", wrap=True, rich=True)
@@ -395,8 +443,12 @@ class MainWindow(QMainWindow):
     def page_reread(self):
         self.reread_btn = self._action("Run plan", lambda: self.action_or_pause("run_plan"))
         self.reread_lbl = label("", "body", wrap=True, rich=True)
+        self.manual_mode = QCheckBox("Manual: I choose what to read next")
+        self.manual_mode.toggled.connect(self.on_manual_mode)
+        self.manual_note = label("", "muted", wrap=True, rich=True)
         return self._page("Each damaged region gets a few extra passes with rests in between, never stopping or "
-                          "reversing on a bad spot.", self.reread_btn, self.reread_lbl)
+                          "reversing on a bad spot.", self.reread_btn, self.reread_lbl, self.manual_mode,
+                          self.manual_note)
 
     def page_export(self):
         self.export_btn = self._action("Write tape image and report", lambda: self.run_action("export"))
@@ -515,6 +567,18 @@ class MainWindow(QMainWindow):
                                     else "Start survey pass")
             self.reread_btn.setText("Continue re-reads" if 0 < s.get("plan_pending", 0) < s.get("plan_total", 0)
                                     else "Run plan")
+        manual = self.manual_mode.isChecked()
+        if manual and not (self.busy and self.running == "run_plan"):
+            self.reread_btn.setEnabled(False)
+            self.reread_btn.setToolTip("Manual mode: choose the next read on the map, or untick Manual")
+        self.manual_note.setText("Click a damaged region or a track number on the map." if manual else "")
+        self.manual_note.setVisible(manual)
+        self.look_box.setVisible(not s.get("tracks_done"))
+        self.look_btn.setEnabled(not self.busy and bool(s.get("has_cartridge")))
+        fl = s.get("first_look")
+        if fl and not self.look_lbl.text():
+            self.show_first_look(fl)
+        self.show_condition(s.get("condition"))
         have = bool(s.get("has_cartridge"))
         mark = (lambda ok: f"<span style='color:{T.GOOD_FG}'>✓</span>" if ok else
                 f"<span style='color:{T.FAINT}'>○</span>")
@@ -575,6 +639,14 @@ class MainWindow(QMainWindow):
     def run_action(self, cmd, **args):
         if self.busy:
             return
+        c = self.summary.get("condition")
+        if c and cmd in MOTION_CMDS:
+            if QMessageBox.question(self, "Tape or head condition", c["text"] + "\n\nHave you checked the head and "
+                                    "the tape, and do you want to go on reading?") != QMessageBox.Yes:
+                return
+            self.conn.call("ack_condition")
+            self.summary["condition"] = None
+            self.show_condition(None)
         self.busy = True
         self.running = cmd
         self.recovery.set_busy(True, cmd)
@@ -628,6 +700,11 @@ class MainWindow(QMainWindow):
             self.reread_lbl.setText(
                 (f"<span style='color:{T.OK_FG}'>✓</span> " if not res.get("plan_pending") else "Paused. ") +
                 f"{b.get('recovered', 0):,} blocks recovered; <b>{b.get('bad', 0):,}</b> still bad.")
+        elif ok and cmd in ("manual_reread", "manual_track"):
+            self.recovery.show_result(res)
+        elif ok and cmd == "first_look":
+            if res.get("read") is not None:
+                self.show_first_look(res)
         elif ok and cmd == "export":
             self.exported = True
             txt = f"<span style='color:{T.OK_FG}'>✓</span> Report written: <code>{html.escape(res['report'])}</code>"
@@ -696,7 +773,7 @@ class MainWindow(QMainWindow):
         if self.map_pending or not self.conn.is_connected():
             return
         self.map_pending = True
-        self.conn.call("map", callback=self.on_map)
+        self.conn.call("map", callback=self.on_map, quality=self.map.mode == "quality")
 
     def on_map(self, ev):
         self.map_pending = False
@@ -705,6 +782,10 @@ class MainWindow(QMainWindow):
             return
         self.alignment = data.get("alignment") or {}
         self.map.set_data(data)
+        if self.sel_track is not None:
+            self.show_track(self.sel_track, auto=False)
+        if self.map.mode == "quality":
+            self.update_quality_legend(data.get("quality"))
         self.show_cartridge(data["cartridge"])
         self.update_summary(data["summary"])
         regions = data["regions"]
@@ -765,34 +846,143 @@ class MainWindow(QMainWindow):
     def map_hint_hide(self):
         self.region_bar.hide()
         self.sel_region = None
+        self.sel_track = None
         if self.recovery.isVisible():
             self.recovery.set_region(None)
 
     def show_region(self, r):
-        self.sel_region = r
+        self.sel_region, self.sel_track = r, None
+        self.map.sel_track = None
         self.map_hint.setText(f"<span style='color:{T.SELECT}'>▢</span>&nbsp; <b>Region {r['id']}</b> · track "
                               f"{r['track']} · blocks {r['first_addr']:,}–{r['last_addr']:,} · "
                               f"<b>{r['unrecovered']}</b> of {r['blocks']} still bad · attempts "
                               f"{r['passes']} of {r['budget']} · passed over {r.get('wear', 0)}×")
+        self.recover_btn.setText("Recover this region…")
         self.region_bar.show()
         self.recover_btn.setEnabled(not self.busy)
         if self.recovery.isVisible():
             self.recovery.set_region(r, self.alignment.get(f"{r['track']}:{round(r['start'])}"))
+        elif self.in_manual() and not self.busy:
+            self.open_recovery()
+
+    def in_manual(self):
+        return self.manual_mode.isChecked() and self.current == REREAD
+
+    def track_info(self, t):
+        regs = [r for r in (self.map.data or {}).get("regions", []) if r["track"] == t and r["unrecovered"] > 0]
+        return {"track": t, "regions": len(regs), "bad": sum(r["unrecovered"] for r in regs),
+                "budget_left": min((r["budget"] - r["passes"] for r in regs), default=0)}
+
+    def show_track(self, t, auto=True):
+        self.sel_track, self.sel_region = t, None
+        self.map.select_track(t)
+        i = self.track_info(t)
+        self.map_hint.setText(f"<span style='color:{T.SELECT}'>▢</span>&nbsp; <b>Track {t}</b> · "
+                              + (f"<b>{i['bad']:,}</b> blocks still bad in {i['regions']} damaged region"
+                                 f"{'s' if i['regions'] != 1 else ''}" if i["bad"] else "no damaged blocks left"))
+        self.recover_btn.setText("Read this track…")
+        self.region_bar.show()
+        self.recover_btn.setEnabled(not self.busy and i["bad"] > 0)
+        if self.recovery.isVisible():
+            self.recovery.set_track(i)
+        elif auto and self.in_manual() and not self.busy and i["bad"]:
+            self.open_recovery()
+
+    def on_manual_mode(self, on):
+        if on and self.busy and self.running == "run_plan":
+            self.conn.call("pause")
+            self.reread_btn.setText("Pausing after this pass...")
+            self.reread_btn.setEnabled(False)
+        if on:
+            self.activity.show_ready("Manual re-reads", "", MANUAL_GUIDE)
+        else:
+            if self.recovery.isVisible() and not self.busy:
+                self.close_recovery()
+            self.show_guide()
+        self.update_wizard()
+
+    def set_map_mode(self, mode):
+        for k, b in self.mode_btns.items():
+            b.setChecked(k == mode)
+        self.map.set_mode(mode)
+        if mode == "status":
+            self.legend_lbl.setText(self.legend_status)
+        else:
+            self.update_quality_legend((self.map.data or {}).get("quality"))
+        self.request_map()
+
+    def update_quality_legend(self, q):
+        from .tapemap import QSTEPS
+        ref = (q or {}).get("ref")
+        if not ref:
+            self.legend_lbl.setText(f"<span style='color:{T.MUTED};font-size:12px'>Timing quality: no clean reads "
+                                    "yet</span>")
+            return
+        cells = "".join(f"<span style='color:{c}'>■</span>" for _, c in QSTEPS)
+        self.legend_lbl.setText(
+            f"<span style='color:{T.MUTED};font-size:12px'>Timing quality (latest clean read):&nbsp; typical "
+            f"{ref:.0f}&nbsp;{cells}&nbsp;under {0.55 * ref:.0f}&nbsp;&nbsp;&nbsp;&nbsp;<span style='color:{T.BAD}'>■"
+            "</span>&nbsp;bad</span>")
+
+    def show_condition(self, c):
+        if not c:
+            self.cond_bar.hide()
+            return
+        self.cond_lbl.setText(f"<b style='color:{T.SELECT}'>⚠ Condition monitor</b>&nbsp; "
+                              f"{html.escape(c.get('text', ''))}")
+        self.cond_bar.show()
+
+    def ack_condition(self):
+        self.conn.call("ack_condition", callback=lambda ev: self.conn.call("status", callback=self.on_status))
+        self.summary["condition"] = None
+        self.show_condition(None)
+
+    def show_first_look(self, r):
+        q = f", timing quality <b>{r['quality']:.0f}</b>" if r.get("quality") is not None else ""
+        col = T.BAD_FG if r.get("bad") else T.OK_FG
+        self.look_lbl.setText(f"<span style='color:{T.OK_FG}'>✓</span> {r['read']:,} blocks read "
+                              f"(about {r.get('feet', 0)} ft), <b style='color:{col}'>{r['bad']} bad</b>{q}. Check the "
+                              "brake band and the head now. If you take the cartridge out, run Setup again after "
+                              "putting it back.")
+
+    def do_survey(self):
+        s = self.summary
+        if not (self.busy and self.running == "survey") and s.get("first_look") and not s.get("tracks_done") \
+                and not self.asked_after_look:
+            q = QMessageBox.question(self, "After the first look", "Did you take the cartridge out after the first "
+                                     "look?\n\nIf so, run Setup again first: the drive rewound the tape when it "
+                                     "went back in.", QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel)
+            if q == QMessageBox.Cancel:
+                return
+            self.asked_after_look = True
+            if q == QMessageBox.Yes:
+                self.current = SETUP
+                self.update_wizard()
+                self.show_guide()
+                return
+        self.action_or_pause("survey")
 
     # ------------------------------------------------------------------ manual recovery
     def open_recovery(self):
         r = self.sel_region
-        if r is None or self.busy:
+        if (r is None and self.sel_track is None) or self.busy:
             return
         self.recovery.set_caps(self.summary.get("capabilities") or {})
-        self.recovery.set_region(r, self.alignment.get(f"{r['track']}:{round(r['start'])}"))
+        if r is None:
+            self.recovery.set_track(self.track_info(self.sel_track))
+        else:
+            self.recovery.set_region(r, self.alignment.get(f"{r['track']}:{round(r['start'])}"))
         self.recovery.set_busy(self.busy)
         self.step_card.hide()
         self.recovery.show()
+        if self.in_manual():
+            self.activity.show_ready("Manual re-reads", "", MANUAL_GUIDE)
+            return
         self.activity.show_ready("Manual recovery", "",
                                  "<ol style='margin-left:-20px'><li>Optionally measure head alignment: short "
                                  "passes over good tape before the damage, one pair per head offset.</li><li>Re-read "
-                                 "the region with the direction, offset and number of passes you choose.</li></ol>"
+                                 "the region, or the whole track, with the head offset and number of passes you "
+                                 "choose.</li></ol>"
                                  f"<p style='color:{T.MUTED}'>Every pass uses the same gentle motion and safety rules "
                                  "as the plan.</p>")
 
@@ -801,7 +991,10 @@ class MainWindow(QMainWindow):
             return
         self.recovery.hide()
         self.step_card.show()
-        self.show_guide()
+        if self.in_manual():
+            self.activity.show_ready("Manual re-reads", "", MANUAL_GUIDE)
+        else:
+            self.show_guide()
 
     def on_event(self, ev):
         e = ev.get("event")
@@ -830,6 +1023,9 @@ class MainWindow(QMainWindow):
         elif e == "alignment":
             if self.recovery.isVisible():
                 self.recovery.set_alignment(ev)
+        elif e == "condition":
+            self.summary["condition"] = ev
+            self.show_condition(ev)
         elif e == "motion":
             self.set_moving(ev.get("what") in ("start", "jog"))
         elif e in ("pass", "map", "idle"):
@@ -950,6 +1146,7 @@ def main(argv=None):
     ap.add_argument("--speedup", default="40")
     ap.add_argument("--blocks-per-track", default="6000")
     ap.add_argument("--sim-slip-after", metavar="N", help="simulator: tape goes slack after N motions")
+    ap.add_argument("--sim-head-fouling", metavar="N", help="simulator: head picks up oxide after N passes")
     ap.add_argument("--sim-write-offset", metavar="STEPS", help="simulator: tape written STEPS off track centre")
     ap.add_argument("--sim-dropout", metavar="RATE", help="simulator: analyzer dropout rate (0 = never)")
     ap.add_argument("--screenshot", help=argparse.SUPPRESS)
@@ -979,6 +1176,8 @@ def main(argv=None):
                 + (["--capture-tmp", a.capture_tmp] if a.capture_tmp else []))
         if a.sim and a.sim_slip_after:
             cmd += ["--slip-after", a.sim_slip_after]
+        if a.sim and a.sim_head_fouling:
+            cmd += ["--head-fouling", a.sim_head_fouling]
         if a.sim and a.sim_write_offset:
             cmd += ["--write-offset", a.sim_write_offset]
         if a.sim and a.sim_dropout is not None:

@@ -24,7 +24,7 @@ DROPPABLE = {"head", "detail"}   # superseded by the next one
 BACKLOG = 200                    # queued lines per client before droppable events are skipped
 
 ACTIONS = {"setup", "survey", "make_plan", "run_plan", "export", "jog", "retry", "measure_alignment",
-           "manual_reread"}
+           "manual_reread", "manual_track", "first_look"}
 
 
 class Hub:
@@ -134,7 +134,12 @@ class Handler(socketserver.StreamRequestHandler):
                 elif cmd == "activity":
                     reply({"ok": True, "result": hub.engine.act})
                 elif cmd == "map":
-                    reply({"ok": True, "result": hub.engine.map_data()})
+                    reply({"ok": True, "result": hub.engine.map_data(**args)})
+                elif cmd in ("estimate_read", "ack_condition"):
+                    try:
+                        reply({"ok": True, "result": getattr(hub.engine, cmd)(**args)})
+                    except Exception as e:                 # noqa: BLE001
+                        reply({"ok": False, "error": str(e)})
                 elif cmd == "settings":
                     for k, v in args.items():
                         if hasattr(hub.engine.s, k):
@@ -170,7 +175,8 @@ def make_backend(a):
     if a.sim:
         from .sim import SimDrive
         return SimDrive(blocks_per_track=a.blocks_per_track, speedup=a.speedup, seed=a.seed,
-                        analyzer_dropout=a.dropout, slip_after_passes=a.slip_after, write_offset=a.write_offset)
+                        analyzer_dropout=a.dropout, slip_after_passes=a.slip_after, write_offset=a.write_offset,
+                        head_fouling_after=a.head_fouling)
     from .real import RealDrive
     return RealDrive(port=a.serial, tape=a.tape, rate=a.rate, capture_tmp=a.capture_tmp)
 
@@ -229,6 +235,8 @@ def main(argv=None):
     ap.add_argument("--dropout", type=float, default=0.02, help="simulator: analyzer dropout rate")
     ap.add_argument("--slip-after", type=int, default=None, metavar="N",
                     help="simulator: the tape goes slack (and slips) after N motions")
+    ap.add_argument("--head-fouling", type=int, default=None, metavar="N",
+                    help="simulator: the head picks up oxide after N passes (timing quality drops everywhere)")
     ap.add_argument("--write-offset", type=int, default=0, metavar="STEPS",
                     help="simulator: tape was written by a drive whose head sat STEPS off centre")
     ap.add_argument("--exit-with-parent", action="store_true", help=argparse.SUPPRESS)

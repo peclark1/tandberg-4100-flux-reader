@@ -131,8 +131,10 @@ actually seen on each side; when none was, the best offset is the middle of the 
 centre. If the region is too close to an end of the tape on its approach side,
 the far side is used. The result is saved in the project and pre-selects the re-read offset.
 
-**Re-read.** Choose direction (track direction, forward or reverse), head offset, number of passes (1–5) and
-whether to alternate direction. Each pass uses the same gentle motion as the plan: run-up, one smooth pass
+**Re-read.** Choose the head offset and the number of passes (1–5). Reads are always in the track's own
+direction: neither the 4100 nor the SLR5 decodes a track read against the direction it was written in (0 blocks
+in every test), so the direction and "alternate direction" choices were removed on 2026-12-29. Before you start,
+the card shows what the read will cost the tape (see *Manual mode* below); after it, what it recovered. Each pass uses the same gentle motion as the plan: run-up, one smooth pass
 through the region, carry on past it, with rests in between. Passes that would go over the region's wear
 budget need a confirmation that shows how many times the tape has already passed over it. While it runs,
 the card's button becomes **Pause after this pass**. The live card shows progress and per-block results as
@@ -336,12 +338,14 @@ Requests `{"id": 7, "cmd": "survey", "args": {...}}` → replies `{"id": 7, "ok"
 Every message from the engine is broadcast to all clients; replies are `{"event": "reply", "id": 7, "ok": true,
 "result": ...}`. Commands: `setup {write_protected}`, `survey {tracks?}`, `make_plan {budget?}`, `run_plan`, `jog`, `retry`,
 `export`, `measure_alignment {region, offsets?}`, `manual_reread {region, direction, offset, passes, alternate,
-confirm_over_budget}` (long-running, one at a time), and `status`, `map`, `activity`, `block_info`, `settings {...}`,
+confirm_over_budget}`, `manual_track {track, passes, offset, confirm_over_budget}`, `first_look` (long-running, one
+at a time), and `status`, `map {quality?}`, `activity`, `block_info`, `estimate_read {region | track, passes}`,
+`ack_condition`, `settings {...}`,
 `pause` (finish the current pass, then stop), `stop`, `shutdown` (immediate).
 Events: `state`, `log`, `activity` (phase, headline, sub-line, progress), `head` (track, position, direction,
 block address, a plain-language detail line, and during re-reads the run-up/region/run-out strip), `detail`
 (e.g. "decoding the capture"), `results` (per-track survey lines, per-block re-read outcomes with bytes still
-failing), `motion`, `pass`, `rest` (seconds left and why), `map`, `idle`. The server clears its busy flag before
+failing), `motion`, `pass`, `rest` (seconds left and why), `map`, `condition` (the condition monitor's warning), `idle`. The server clears its busy flag before
 it sends an action's reply, so the next action can be sent at once. If the last client disconnects while the tape is moving, the engine stops it.
 
 ## GUI (`qicrecover/gui`)
@@ -353,7 +357,8 @@ it sends an action's reply, so the next action can be sent at once. If the last 
   `activity.py`: the live card and the manual control body. `conn.py`: JSON-lines socket to the engine.
   `shot.py`: headless walkthrough with screenshots (`--screenshot PREFIX`, `SHOT_SCENARIO=slip`).
 - Launch: `python -m qicrecover.gui --sim` (starts an engine with the simulator) or `--real --serial /dev/ttyUSB0`.
-  Simulator options: `--sim-slip-after N`, `--sim-write-offset STEPS`, `--sim-dropout RATE`.
+  Simulator options: `--sim-slip-after N`, `--sim-write-offset STEPS`, `--sim-dropout RATE`,
+  `--sim-head-fouling N` (oxide on the head after N passes: every block scores lower).
 
 ## Export: several reads of one cartridge (2026-12-27)
 
@@ -436,3 +441,86 @@ rewound. The engine now takes exclusive locks on `PROJECT/.engine.lock` and, for
 `/tmp/qicrecover-ttyUSB0.lock` and `/tmp/qicrecover-nst0.lock` (released by the OS when the process ends, however
 it ends). A second engine exits at once (code 3) and the window says which one holds it. An engine started by a
 window (`--exit-with-parent`) stops the tape and shuts down within a second when that window is gone.
+
+
+## Condition monitor, timing-quality map, first look, manual mode (2026-12-29)
+
+Added after SAVSYS volume 1, which bound up twice and then started shedding: the tape's condition is hard to
+see (most of it is wound on the reels; shedding shows only on the brake band and the head swabs), so the app
+now watches it through the one thing it measures on every block, the **timing quality** of clean reads
+(`qicflux.quality`).
+
+**Condition monitor** (`qicrecover/condition.py`, `Engine._watch_quality`). After every pass at the track
+centre, each block that read cleanly now and on an earlier pass is compared with itself: same block, same drive,
+same head position, so the tape's own ups and downs cancel out. The pass is also cut into six stretches. A
+warning needs the median to fall by at least 4 points and by at least 20 % (`condition_drop_points`,
+`condition_drop_frac`):
+
+- **all along the pass** (the whole-pass median, and at least 4 of the 6 stretches): the head first. Oxide on
+  the head lowers every block. Clean it and look at the swab; if a clean head does not bring the quality back,
+  the whole tape is wearing.
+- **in one stretch** only: that stretch of tape (shedding or a crease), with its block numbers.
+
+Each pass is also compared with the block's first clean read, which catches slow wear that no single pass
+shows. The survey has no earlier reads of the same blocks, so there each track is compared with the first two
+tracks surveyed in the same direction (the two directions score differently on some drives). Passes at a head
+offset are left out: off-centre, every block scores lower anyway.
+
+A warning is logged, shown in a bar above the map, and stops the work after the current pass (the survey:
+before the next track). Nothing that moves the tape runs until you confirm that you have checked the head and
+the tape (**Checked: continue**, or the question asked when you start the next read). The warning is kept in the
+project if the app is closed. Settings: `condition_monitor` (on), `condition_drop_points` (4),
+`condition_drop_frac` (0.20). Every pass with enough blocks logs its comparison ("timing quality 21 on 812
+blocks read cleanly before (previous read 22)"), so the trend is in the log even without a warning.
+
+**Timing-quality map.** **Timing quality** above the map switches the map from block status to the timing
+quality of each stretch's latest clean read, in five steps of one colour: dark is typical for this tape, light
+is weak. The steps are fractions of the tape's own typical quality (the median of every block's latest clean
+read), so the map means the same on drives with different quality scales. Bad blocks stay red on top. Weak tape
+next to a damaged region is where a re-read is least likely to help, and a light stretch that was dark earlier is
+tape getting worse. The engine sends the layer only when asked (`map {quality: true}`), 600 stretches per track,
+recomputed once per pass.
+
+**First look.** On the Survey step, before the first track: **First look** reads the first 5 % of track 0
+(`first_look_frac`, at least 200 blocks) in one smooth pass and stops, then reports blocks read, bad blocks and
+timing quality. Look at the brake band (oxide shows there first) and, if you want to, wipe the head and look at
+the swab, before committing the tape to a full survey. Taking the cartridge out is fine, but the drive rewinds
+it when it goes back in, so run Setup again: the app asks before the survey starts. The short pass does not set
+the cartridge's block spacing (too short to measure it from).
+
+**Manual mode.** On the Gentle re-reads step, tick **Manual: I choose what to read next**. A plan that is
+running stops after the current pass; the plan itself is kept, and unticking Manual goes back to it (**Continue
+re-reads**). In manual mode:
+
+- click a **damaged region** to re-read it (the recovery card above, with head alignment), or
+- click a **track number** to read the **whole track** in one continuous pass in its own direction, as in the
+  survey. That counts as one attempt for every damaged region on it.
+
+Before you start, the card shows the **cost to the tape**: feet of travel (moving there included), motor starts,
+and time with rests, from the last known head position (`estimate_read`; the drive is not asked). After the
+read it shows what was recovered, what is still bad, and the timing quality of the blocks that were also read
+cleanly before, against their earlier read. The condition monitor works here too. Track numbers can be clicked
+outside manual mode as well: the bar under the map then offers **Read this track…**.
+
+![First look](recovery-app/first-look.png)
+
+*First look on the simulator: 338 blocks from BOT, 16 bad in the brake-band zone.*
+
+![Timing-quality map](recovery-app/quality-map.png)
+
+*Timing-quality layer after the survey of an evenly worn simulated tape: dark all over, damage in red. Compare the
+condition-monitor shot below, where the stretches read with a fouled head show up light.*
+
+![Condition monitor](recovery-app/condition-monitor.png)
+
+*Simulated head fouling (`--sim-head-fouling 22`): the plan stopped after the pass where every block scored
+lower. The weak (light) stretch on track 3 is the run-up read with the fouled head.*
+
+![Manual mode, whole track](recovery-app/manual-track.png)
+
+*Manual mode: track 6 selected by its number, with the cost of a whole-track read.*
+
+![Manual mode, after the read](recovery-app/manual-track-result.png)
+
+*After the read: blocks recovered, still bad, and the timing quality of the blocks read cleanly before.*
+

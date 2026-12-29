@@ -1,10 +1,12 @@
-"""Manual recovery card: work on one damaged region by hand - measure head alignment on the good tape before
-it, then re-read it with chosen direction, head offset and number of passes."""
+"""Manual recovery card: work on one damaged region, or one whole track, by hand - measure head alignment on the
+good tape before a region, re-read it with a chosen head offset and number of passes, see what it would cost the
+tape before starting and what it did after. Reads are always in the track's own direction: neither drive reads a
+track against the direction it was written in (2026-12-28, SLR5: 0 blocks)."""
 from __future__ import annotations
 
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QGridLayout, QHBoxLayout, QSpinBox, QVBoxLayout, QWidget
 
 from ..drive import offset_choices, offset_label
 from . import theme as T
@@ -78,6 +80,8 @@ class RecoveryCard(Card):
         super().__init__(parent, spacing=8)
         self.run_action, self.conn = run_action, conn
         self.region = None
+        self.track = None             # whole-track mode: {"track", "regions", "bad", "passes", "budget_left"}
+        self.last = None              # result of the last read made from this card
         self.caps = {}
         self.busy = False
         self.running = None
@@ -99,6 +103,12 @@ class RecoveryCard(Card):
         bl = QVBoxLayout(self.body)
         bl.setContentsMargins(0, 0, 0, 0)
         bl.setSpacing(8)
+        self.align_box = QWidget()
+        al = QVBoxLayout(self.align_box)
+        al.setContentsMargins(0, 0, 0, 0)
+        al.setSpacing(8)
+        bl.addWidget(self.align_box)
+        bl = al
         bl.addSpacing(4)
         bl.addWidget(label("Head alignment", "h3"))
         self.align_note = label("", "muted", wrap=True)
@@ -110,37 +120,31 @@ class RecoveryCard(Card):
         self.align_btn = button("Measure alignment", self.do_align)
         bl.addWidget(self.align_btn)
 
+        bl = self.body.layout()
         bl.addSpacing(4)
-        bl.addWidget(label("Re-read", "h3"))
-        self.direction = QComboBox()
-        for text, val in (("Track direction", "auto"), ("Forward", "forward"), ("Reverse", "reverse")):
-            self.direction.addItem(text, val)
+        self.read_hdr = label("Re-read", "h3")
+        bl.addWidget(self.read_hdr)
         self.offset = QComboBox()
         self.passes = QSpinBox()
         self.passes.setRange(1, 5)
-        self.passes.valueChanged.connect(self.update_budget_note)
-        self.alternate = QCheckBox("Alternate direction")
-        self.alternate.setChecked(True)
+        self.passes.valueChanged.connect(self.on_passes)
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(4)
-        grid.addWidget(label("Direction", "muted"), 0, 0)
-        grid.addWidget(label("Head offset", "muted"), 0, 1)
-        grid.addWidget(self.direction, 1, 0)
-        grid.addWidget(self.offset, 1, 1)
+        grid.addWidget(label("Head offset", "muted"), 0, 0)
+        grid.addWidget(label("Passes", "muted"), 0, 1)
+        grid.addWidget(self.offset, 1, 0)
+        grid.addWidget(self.passes, 1, 1)
         bl.addLayout(grid)
-        prow = QHBoxLayout()
-        prow.addWidget(label("Passes", "body"))
-        self.passes.setFixedWidth(72)
-        prow.addWidget(self.passes)
-        prow.addSpacing(12)
-        prow.addWidget(self.alternate)
-        prow.addStretch(1)
-        bl.addLayout(prow)
+        self.cost = label("", "body", wrap=True, rich=True)
+        bl.addWidget(self.cost)
         self.budget_note = label("", "muted", wrap=True, rich=True)
         bl.addWidget(self.budget_note)
         self.reread_btn = button("Re-read region", self.do_reread, kind="primary")
         bl.addWidget(self.reread_btn)
+        self.result = label("", "body", wrap=True, rich=True)
+        self.result.hide()
+        bl.addWidget(self.result)
         self.lay.addWidget(self.body)
 
     # ---- state
@@ -164,12 +168,22 @@ class RecoveryCard(Card):
             "This drive cannot offset the head yet, so re-reads use the track centre.")
         self.refresh()
 
+    def set_track(self, info):
+        """Whole-track mode."""
+        if self.track is None or info is None or info["track"] != self.track["track"]:
+            self.last = None
+        self.track, self.region = info, None
+        self.refresh()
+
     def set_region(self, r, alignment=None):
+        if self.track is not None:
+            self.track, self.last = None, None
         new = self.region is None or r is None or r.get("track") != self.region.get("track") or \
             r.get("first_addr") > self.region.get("last_addr") or r.get("last_addr") < self.region.get("first_addr")
         self.region = r
         if new:
             self.alignment = None
+            self.last = None
             self.chart.reset(self.chart.offsets)
             self.align_result.setText("")
         if alignment:
@@ -212,41 +226,124 @@ class RecoveryCard(Card):
         self.refresh()
 
     def refresh(self):
-        r = self.region
-        self.body.setVisible(r is not None)
-        if r is None:
+        r, tr = self.region, self.track
+        self.body.setVisible(r is not None or tr is not None)
+        self.align_box.setVisible(tr is None)
+        if tr is not None:
+            self.eyebrow.setText("MANUAL · WHOLE TRACK")
+            self.title.setText(f"Track {tr['track']}")
+            self.info.setText(f"<b style='color:{T.BAD_FG}'>{tr['bad']:,}</b> blocks still bad in "
+                              f"{tr['regions']} damaged region{'s' if tr['regions'] != 1 else ''}<br>"
+                              f"<span style='color:{T.MUTED}'>One continuous pass from the start of the track to its "
+                              f"end, in its own direction, as in the survey. Counts as one attempt for every "
+                              f"region on it.</span>")
+            self.read_hdr.setText("Read the whole track")
+        elif r is None:
+            self.eyebrow.setText("MANUAL RECOVERY")
             self.title.setText("Region recovered")
             self.info.setText(f"<span style='color:{T.OK_FG}'>✓</span> No damaged blocks left in this stretch. "
                               "Pick another region on the map, or close.")
         else:
+            self.eyebrow.setText("MANUAL RECOVERY")
             self.title.setText(f"Region {r['id']}")
             self.info.setText(f"Track {r['track']} · blocks {r['first_addr']:,}–{r['last_addr']:,} · "
                               f"<b style='color:{T.BAD_FG}'>{r['unrecovered']}</b> of {r['blocks']} still bad<br>"
                               f"<span style='color:{T.MUTED}'>Attempts {r['passes']} of {r['budget']} · "
                               f"passed over {r.get('wear', 0)}×</span>")
-        mine = self.running in ("measure_alignment", "manual_reread")
+            self.read_hdr.setText("Re-read")
+        mine = self.running in ("measure_alignment", "manual_reread", "manual_track")
         idle = not self.busy
-        has = r is not None and r.get("unrecovered", 0) > 0
+        has = (r is not None and r.get("unrecovered", 0) > 0) or (tr is not None and tr["bad"] > 0)
         if mine and self.running == "measure_alignment":
             self.align_btn.setText("Pause after this pass")
             self.align_btn.setEnabled(True)
         else:
             self.align_btn.setText("Measure again" if self.alignment else "Measure alignment")
             self.align_btn.setEnabled(idle and r is not None)
-        if mine and self.running == "manual_reread":
+        if mine and self.running in ("manual_reread", "manual_track"):
             self.reread_btn.setText("Pause after this pass")
             self.reread_btn.setEnabled(True)
             set_kind(self.reread_btn, None)
         else:
-            self.reread_btn.setText("Re-read region")
+            self.reread_btn.setText("Read whole track" if tr is not None else "Re-read region")
             self.reread_btn.setEnabled(idle and has)
             set_kind(self.reread_btn, "primary")
-        for wdg in (self.direction, self.offset, self.passes, self.alternate, self.close_btn):
+        for wdg in (self.offset, self.passes, self.close_btn):
             wdg.setEnabled(idle)
         self.update_budget_note()
+        self.show_last()
+        if idle:
+            self.request_cost()
+
+    def on_passes(self):
+        self.update_budget_note()
+        self.request_cost()
+
+    def request_cost(self):
+        r, tr = self.region, self.track
+        if (r is None and tr is None) or not self.conn.is_connected():
+            self.cost.setText("")
+            return
+        args = {"track": tr["track"]} if tr is not None else {"region": r["id"]}
+        key = (tuple(args.items()), self.passes.value())
+        self.cost_key = key
+        self.conn.call("estimate_read", callback=lambda ev, key=key: self.show_cost(ev, key),
+                       passes=self.passes.value(), **args)
+
+    def show_cost(self, ev, key):
+        if key != getattr(self, "cost_key", None):
+            return
+        e = ev.get("result") if ev.get("ok") else None
+        if not e:
+            self.cost.setText("")
+            return
+        mins = e["seconds"] / 60
+        when = f"about {mins:.0f} min" if mins >= 1.5 else f"about {e['seconds']} s"
+        self.cost.setText(f"<span style='color:{T.MUTED}'>Cost to the tape:</span> about <b>{e['feet']:,} ft</b> of "
+                          f"travel, <b>{e['starts']}</b> motor start{'s' if e['starts'] != 1 else ''} "
+                          f"(moving there included), {when} with rests")
+
+    def show_result(self, res):
+        self.last = res
+        self.show_last()
+
+    def show_last(self):
+        res = self.last
+        if not res:
+            self.result.hide()
+            return
+        rec, still = res.get("recovered", 0), res.get("still_bad", 0)
+        n = res.get("passes", 0)
+        if not n:
+            why = ("the condition monitor stopped it on the way there (see the warning above the map)"
+                   if (res.get("summary") or {}).get("condition") else "it was paused or stopped before it began")
+            self.result.setText(f"<span style='color:{T.MUTED}'>The read did not run: {why}.</span>")
+            self.result.show()
+            return
+        q = res.get("quality") or {}
+        qtxt = ""
+        if q.get("now") is not None:
+            diff = q["now"] - q["before"]
+            col = T.BAD_FG if diff <= -4 else T.MUTED
+            qtxt = (f"<br><span style='color:{T.MUTED}'>Timing quality on the {q['n']:,} blocks also read "
+                    f"cleanly before:</span> <span style='color:{col}'>{q['now']:.0f} (was {q['before']:.0f})"
+                    "</span>")
+        self.result.setText(f"<b>Last read</b> ({n} pass{'es' if n != 1 else ''}): "
+                            f"<span style='color:{T.OK_FG}'>{rec:,} recovered</span>, "
+                            f"<b style='color:{T.BAD_FG if still else T.OK_FG}'>{still:,}</b> still bad" + qtxt)
+        self.result.show()
 
     def update_budget_note(self):
-        r = self.region
+        r, tr = self.region, self.track
+        if tr is not None:
+            left = tr["budget_left"]
+            n = self.passes.value()
+            self.budget_note.setText(
+                f"Every region on the track has at least {left} attempt{'s' if left != 1 else ''} left in its wear "
+                "budget." if n <= left else
+                f"<span style='color:{T.SELECT}'>Some regions on this track go over their wear budget "
+                f"({max(0, left)} left)</span>. You will be asked to confirm.")
+            return
         if r is None:
             self.budget_note.setText("")
             return
@@ -275,18 +372,29 @@ class RecoveryCard(Card):
         self.run_action("measure_alignment", region=self.region["id"])
 
     def do_reread(self):
-        if self.running == "manual_reread":
+        if self.running in ("manual_reread", "manual_track"):
             self.conn.call("pause")
             self.reread_btn.setText("Pausing after this pass...")
             self.reread_btn.setEnabled(False)
             return
-        r = self.region
-        if r is None:
+        r, tr = self.region, self.track
+        if r is None and tr is None:
             return
         n = self.passes.value()
+        from PySide6.QtWidgets import QMessageBox
+        if tr is not None:
+            over = n > tr["budget_left"]
+            if over and QMessageBox.question(
+                    self, "Over the wear budget",
+                    f"Some damaged regions on track {tr['track']} have used up their re-read attempts.\n\n"
+                    f"{n} whole-track pass{'es' if n != 1 else ''} will add wear to the whole track. Continue?") \
+                    != QMessageBox.Yes:
+                return
+            self.run_action("manual_track", track=tr["track"], offset=self.offset.currentData() or 0, passes=n,
+                            confirm_over_budget=over)
+            return
         over = r["passes"] + n > r["budget"]
         if over:
-            from PySide6.QtWidgets import QMessageBox
             q = QMessageBox.question(
                 self, "Over the wear budget",
                 f"Region {r['id']} has used {r['passes']} of its {r['budget']} re-read attempts, and the tape has "
@@ -294,6 +402,6 @@ class RecoveryCard(Card):
                 "to this part of the tape. Continue?")
             if q != QMessageBox.Yes:
                 return
-        self.run_action("manual_reread", region=r["id"], direction=self.direction.currentData(),
-                        offset=self.offset.currentData() or 0, passes=n, alternate=self.alternate.isChecked(),
+        self.run_action("manual_reread", region=r["id"], direction="auto",
+                        offset=self.offset.currentData() or 0, passes=n, alternate=False,
                         confirm_over_budget=over)

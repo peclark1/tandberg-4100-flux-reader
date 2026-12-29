@@ -167,6 +167,65 @@ def drive_screenshot(w, prefix):
         w.recovery.do_reread()
         when(idle, lambda: QTimer.singleShot(900, lambda: (shot("man_4_reread"), QApplication.instance().quit())))
 
+    # ---- condition monitor, quality layer, first look and manual mode: SHOT_SCENARIO=monitor
+    #      (use --sim-head-fouling N so the head fouls part-way through)
+    def mon_setup():
+        from PySide6.QtWidgets import QMessageBox      # headless: answer "Yes" to confirmations (wear budget)
+        QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
+        w.wp_check.setChecked(True)
+        w.do_setup()
+        when(idle, lambda: QTimer.singleShot(300, mon_look))
+
+    def mon_look():
+        w.on_next()
+        w.run_action("first_look")
+        when(idle, lambda: QTimer.singleShot(500, lambda: (shot("mon_1_first_look"), mon_survey())))
+
+    def mon_survey():
+        w.asked_after_look = True
+        w.run_action("survey")
+        when(lambda: idle() and w.summary.get("survey_complete"), lambda: QTimer.singleShot(600, mon_quality))
+
+    def mon_quality():
+        w.on_next()
+        w.set_map_mode("quality")
+        when(lambda: idle() and (w.map.data or {}).get("quality"),
+             lambda: QTimer.singleShot(500, lambda: (shot("mon_2_quality_layer"), mon_plan())))
+
+    def mon_plan():
+        w.on_next()
+        w.rest.setValue(5)
+        w.rev_rest.setValue(5)
+        w.do_plan()
+        when(idle, lambda: QTimer.singleShot(300, mon_run))
+
+    def mon_run():
+        w.on_next()
+        w.run_action("run_plan")
+        when(idle, lambda: QTimer.singleShot(600, lambda: (shot("mon_3_after_plan"), mon_manual())))
+
+    def mon_manual():
+        if w.summary.get("condition"):
+            w.ack_condition()
+        w.manual_mode.setChecked(True)
+        regs = [r for r in w.map.data["regions"] if r["unrecovered"]]
+        t = max({r["track"] for r in regs}, key=lambda t: sum(r["unrecovered"] for r in regs if r["track"] == t))
+        w.map.select_track(t)
+        w.show_track(t)
+        QTimer.singleShot(800, lambda: (shot("mon_4_manual_track"), mon_read()))
+
+    def mon_read():
+        w.recovery.do_reread()
+        when(idle, lambda: QTimer.singleShot(900, lambda: (shot("mon_5_manual_result"), mon_region())))
+
+    def mon_region():
+        regs = [r for r in w.map.data["regions"] if r["unrecovered"]]
+        r = max(regs, key=lambda r: r["unrecovered"])
+        w.map.selected = r["id"]
+        w.show_region(r)
+        w.map.update()
+        QTimer.singleShot(800, lambda: (shot("mon_6_manual_region"), QApplication.instance().quit()))
+
     scen = os.environ.get("SHOT_SCENARIO")
-    start = slip_setup if scen == "slip" else man_setup if scen == "manual" else step_setup
+    start = {"slip": slip_setup, "manual": man_setup, "monitor": mon_setup}.get(scen, step_setup)
     when(lambda: w.conn.is_connected() and w.summary, lambda: QTimer.singleShot(300, start))

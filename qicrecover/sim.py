@@ -30,7 +30,8 @@ class Zone:
 
 class SimDrive(DriveBackend):
     def __init__(self, tracks=15, blocks_per_track=16000, written_fraction=0.55, seed=1,
-                 speedup=40.0, analyzer_dropout=0.02, slip_after_passes=None, fmt="QIC-120", slack_counts=350, write_offset=0):
+                 speedup=40.0, analyzer_dropout=0.02, slip_after_passes=None, fmt="QIC-120", slack_counts=350, write_offset=0,
+                 head_fouling_after=None):
         self.rng = random.Random(seed)
         cpb = 2.68
         lead = 860
@@ -61,6 +62,8 @@ class SimDrive(DriveBackend):
         self.slack = 0.0                 # loose tape in the cartridge (counts); makes the tape slip on the capstan
         self.slack_counts = slack_counts
         self.write_offset = write_offset  # tape written on a drive whose head sat this many steps off
+        self.head_fouling_after = head_fouling_after   # oxide builds up on the head after this many passes:
+                                                       # every block scores lower from then on
         # timing quality: about 38 on clean tape at the track centre (10 Dec capture, 24 MHz); falls off as the
         # head moves away from where the track was written; noisy block to block (sd ~2.5, as measured)
         self.q_base = 38.0
@@ -287,6 +290,8 @@ class SimDrive(DriveBackend):
             span = (b - a) or 1.0
             miss_q = abs(off - self.write_offset)
             q_mean = self.q_base - (0.0 if miss_q == 0 else 6.0 + 9.0 * (miss_q - 1)) - (1.5 if reverse_read else 0)
+            if self.head_fouling_after is not None and self.total_passes > self.head_fouling_after:
+                q_mean *= 0.6
             for addr in range(i0, i1 + 1):
                 p = self.block_pos(tr, addr)
                 ctr = p + s0 + (s1 - s0) * (p - a) / span

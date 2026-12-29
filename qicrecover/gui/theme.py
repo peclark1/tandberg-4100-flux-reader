@@ -36,6 +36,7 @@ PHASE = {  # badge text, background, foreground
     "done": ("DONE", "#22361E", OK_FG), "paused": ("PAUSED", "#262A32", BODY),
     "stopped": ("STOPPED", "#4A2420", BAD_FG), "interlock": ("SAFETY STOP", "#4A2420", BAD_FG),
     "manual": ("MANUAL", "#3D2A1E", "#F0A577"),
+    "condition": ("CHECK HEAD / TAPE", "#3A2E14", SELECT),
 }
 
 SANS = ["Inter", "Cantarell", "Ubuntu", "Noto Sans", "Segoe UI", "Helvetica Neue", "Arial"]
@@ -88,6 +89,7 @@ QPushButton#collapse {{ text-align: left; border: 1px solid {LINE}; border-radiu
 QPushButton#collapse[alert="true"] {{ border: 2px solid {BAD}; }}
 QPushButton#small {{ min-height: 30px; padding: 0 10px; font-size: 12px; color: {BODY}; border-color: {LINE};
                      border-radius: 6px; }}
+QPushButton#small:checked {{ background: {RAISED}; color: {TEXT}; border-color: {MUTED}; }}
 QPlainTextEdit#log {{ background: {BAR}; border: none; border-top: 1px solid {LINE}; color: {BODY};
                       font-family: {MONO_CSS}; font-size: 12px; }}
 QListWidget#feed {{ background: transparent; border: none; outline: none; }}

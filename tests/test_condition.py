@@ -1,0 +1,133 @@
+"""Condition monitor, quality layer, manual whole-track reads, read cost estimates and the first look."""
+import os
+import random
+import sys
+import tempfile
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from qicrecover import condition as cond  # noqa: E402
+from qicrecover.engine import Engine, Interlock, Settings  # noqa: E402
+from qicrecover.sim import SimDrive  # noqa: E402
+
+
+def make(**kw):
+    d = SimDrive(blocks_per_track=1500, speedup=1e6, analyzer_dropout=0, **kw)
+    s = Settings(min_rest_s=2, reverse_rest_s=3)
+    return d, Engine(d, tempfile.mkdtemp(), settings=s)
+
+
+def samples(n, before, now, rng, where=None):
+    out = []
+    for i in range(n):
+        drop = where is None or where[0] <= i < where[1]
+        out.append((i * 3.0, i, rng.gauss(before, 2), rng.gauss(now if drop else before, 2)))
+    return out
+
+
+def test_compare_steady_everywhere_and_local():
+    rng = random.Random(4)
+    assert cond.compare(samples(20, 30, 10, rng)) is None                     # too few to judge
+    c = cond.compare(samples(400, 30, 29, rng))
+    assert c and not c["warn"]
+    c = cond.compare(samples(400, 30, 18, rng))
+    assert c["warn"] and c["likely"] == "head" and c["spread"] == "everywhere"
+    c = cond.compare(samples(400, 30, 8, rng, where=(0, 260)))              # lower over 2/3 of the pass
+    assert c["warn"] and c["likely"] == "head"
+    c = cond.compare(samples(600, 30, 4, rng, where=(250, 450)))            # one stretch only
+    assert c["warn"] and c["likely"] == "tape" and 200 <= c["blocks"][0] <= 300 and 400 <= c["blocks"][1] <= 500
+    assert "blocks" in cond.advice(c, 3, "the previous read")
+
+
+def test_compare_tracks():
+    assert cond.compare_tracks(30, []) is None
+    assert not cond.compare_tracks(29, [30, 31])["warn"]
+    assert cond.compare_tracks(20, [30, 31])["warn"]
+
+
+def test_head_fouling_pauses_the_plan_and_needs_acknowledging():
+    d, e = make()
+    e.setup(True)
+    e.survey()
+    assert e.condition is None, e.condition                   # a clean head: no warning in the survey
+    e.make_plan(budget=3)
+    d.head_fouling_after = d.total_passes                      # oxide on the head from the next pass on
+    s = e.run_plan()
+    assert s["condition"] and s["condition"]["likely"] == "head"
+    assert e.interrupted == "run_plan" and s["plan_pending"] > 0          # paused after that pass
+    assert e.act["phase"] == "condition"
+    with pytest.raises(Interlock):
+        e.run_plan()
+    with pytest.raises(Interlock):
+        e.manual_track(e.regions[0].track)
+    e.ack_condition()
+    assert e.summary()["condition"] is None
+    e.run_plan()                                               # goes on once acknowledged
+    assert not d.moving()
+
+
+def test_head_fouling_in_the_survey():
+    d, e = make(head_fouling_after=6)
+    e.setup(True)
+    e.survey()
+    assert e.condition and e.interrupted == "survey"
+    assert e.condition["since"].startswith("track")
+
+
+def test_condition_kept_across_restart():
+    d, e = make()
+    e.setup(True)
+    e.survey()
+    e.make_plan(budget=3)
+    d.head_fouling_after = d.total_passes
+    e.run_plan()
+    e2 = Engine(d, e.dir, settings=e.s)
+    assert e2.summary()["condition"]
+    assert e2.qhist and e2.survey_q
+
+
+def test_quality_layer():
+    d, e = make()
+    e.setup(True)
+    e.survey()
+    m = e.map_data(quality=True)
+    q = m["quality"]
+    assert q["ref"] and 30 < q["ref"] < 45
+    written = [t for t in range(e.cart.tracks) if t not in e.track_blank]
+    assert all(any(v >= 0 for v in q["tracks"][t]) for t in written)
+    assert all(v < 0 for t in e.track_blank for v in q["tracks"][t])
+    assert "quality" not in e.map_data()
+    assert e.map_data(quality=True)["quality"] is q             # cached until the next pass
+
+
+def test_manual_track_and_estimate():
+    d, e = make()
+    e.setup(True)
+    e.survey()
+    r = max(e.regions, key=lambda r: e._unrecovered(r))
+    est = e.estimate_read(track=r.track, passes=2)
+    assert est["starts"] >= 2 and est["feet"] > 0 and est["seconds"] > 0
+    est1 = e.estimate_read(region=r.id, passes=1)
+    assert 0 < est1["travel_counts"] < est["travel_counts"]
+    live = [x for x in e.regions if x.track == r.track and e._unrecovered(x)]
+    before = [x.passes for x in live]
+    res = e.manual_track(r.track, passes=1)
+    assert res["passes"] == 1 and res["quality"] and res["quality"]["n"] > 100
+    assert [x.passes for x in live] == [p + 1 for p in before]
+    assert not d.moving()
+    blank = sorted(e.track_blank)[0]
+    with pytest.raises(Interlock):
+        e.manual_track(blank)
+
+
+def test_first_look():
+    d, e = make()
+    e.setup(True)
+    res = e.first_look()
+    assert res["read"] > 50 and res["quality"] and not d.moving()
+    assert d.position() < e.cart.lead_in + 300 * e.cart.counts_per_block
+    assert e.summary()["first_look"]["read"] == res["read"]
+    assert not e.spacing_learned                       # too short to learn the cartridge's block spacing from
+    e.survey()
+    assert e.summary()["survey_complete"]

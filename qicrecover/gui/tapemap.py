@@ -12,6 +12,10 @@ COLORS = {UNREAD: QColor(T.TRACK), GOOD: QColor(T.GOOD), RECOVERED: QColor(T.REC
           BAD: QColor(T.BAD), BLANK: QColor(T.CARD)}
 NAMES = {UNREAD: "not read yet", GOOD: "good", RECOVERED: "recovered", BAD: "bad", BLANK: "no data"}
 PRIORITY = {BLANK: 0, UNREAD: 1, GOOD: 2, RECOVERED: 3, BAD: 4}
+# timing-quality layer: one hue (blue), dark = as good as is typical for this tape, light = weak. Steps are
+# fractions of the tape's own typical quality (median of every block's latest clean read), so the layer means
+# the same on drives whose quality scales differ.
+QSTEPS = [(0.92, "#0f4a96"), (0.82, "#1b64be"), (0.70, "#338ced"), (0.55, "#84b9f3"), (0.0, "#cce3fd")]
 LEFT, TOP, ROW_H, ROW_GAP, BOTTOM, RIGHT = 52, 22, 26, 9, 6, 4
 MIN_ROW = 8
 
@@ -19,6 +23,7 @@ MIN_ROW = 8
 class TapeMap(QWidget):
     regionSelected = Signal(dict)
     regionCleared = Signal()
+    trackSelected = Signal(int)
     hoverBlocks = Signal(int, int, int, object)     # track, first addr, last addr, global position
 
     def __init__(self, parent=None):
@@ -26,6 +31,8 @@ class TapeMap(QWidget):
         self.data = None
         self.head = None              # (track, pos, direction)
         self.selected = None
+        self.sel_track = None         # whole track selected (by its label)
+        self.mode = "status"          # or "quality"
         self.setMouseTracking(True)
         self.setMinimumHeight(200)
         self.setAttribute(Qt.WA_OpaquePaintEvent, False)
@@ -48,6 +55,14 @@ class TapeMap(QWidget):
                 self.regionCleared.emit()
         self.updateGeometry()
         self.update()
+
+    def set_mode(self, mode):
+        self.mode = mode
+        self.update()
+
+    def qcolor(self, q, ref):
+        r = q / ref if ref else 1.0
+        return next(QColor(c) for lim, c in QSTEPS if r >= lim)
 
     def set_head(self, track, pos, direction):
         self.head = (track, pos, direction)
@@ -159,7 +174,24 @@ class TapeMap(QWidget):
                     width = max(width, 3)           # damage stays visible even when tiny
                 p.fillRect(QRectF(LEFT + i, y, width, rh), COLORS[prio[i]])
                 i = j
+            ql = self.data.get("quality") if self.mode == "quality" else None
+            if ql and ql.get("ref") and t < len(ql["tracks"]):
+                size, ref = ql["bin"], ql["ref"]
+                for k, q in enumerate(ql["tracks"][t]):
+                    if q < 0:
+                        continue
+                    pa = self._block_pos(t, k * size)
+                    pb = self._block_pos(t, min(c["blocks_per_track"] - 1, (k + 1) * size - 1))
+                    x0, x1 = sorted((self._x(pa), self._x(pb + c["counts_per_block"])))
+                    p.fillRect(QRectF(x0, y, max(1.0, x1 - x0 + 0.5), rh), self.qcolor(q, ref))
+                for i, st in enumerate(prio):                  # damage stays on top, in its status colour
+                    if st == BAD:
+                        p.fillRect(QRectF(LEFT + i - 1, y, 3, rh), COLORS[BAD])
             p.restore()
+            if self.sel_track == t:
+                p.setPen(QPen(QColor(T.SELECT), 2))
+                p.setBrush(Qt.NoBrush)
+                p.drawRoundedRect(rect.adjusted(-3, -3, 3, 3), 5, 5)
         if self.data:
             for r in self.data["regions"]:             # only the selected region is outlined
                 if r["id"] != self.selected:
@@ -226,10 +258,15 @@ class TapeMap(QWidget):
             return
         pt = ev.position()
         t = int((pt.y() - TOP) // self._rows()[1])
-        if not (0 <= t < len(self.data["rows"])) or pt.x() < LEFT or (pt.y() - TOP) % self._rows()[1] > \
+        if not (0 <= t < len(self.data["rows"])) or (pt.y() - TOP) % self._rows()[1] > \
                 self._rows()[0] + 2:
             QToolTip.hideText()
             return
+        if pt.x() < LEFT:
+            self.setCursor(Qt.PointingHandCursor if self._track_label_at(pt) is not None else Qt.ArrowCursor)
+            QToolTip.showText(ev.globalPosition().toPoint(), f"Track {t}: click to select the whole track", self)
+            return
+        self.setCursor(Qt.ArrowCursor)
         rng = self._blocks_at(t, pt.x())
         if rng is None:
             QToolTip.showText(ev.globalPosition().toPoint(), f"Track {t}: leader / end zone, no blocks here", self)
@@ -242,7 +279,26 @@ class TapeMap(QWidget):
                 return r
         return None
 
+    def _track_label_at(self, pt):
+        if not self.data or pt.x() >= LEFT:
+            return None
+        t = int((pt.y() - TOP) // self._rows()[1])
+        rows = self.data["rows"]
+        if 0 <= t < len(rows) and not (rows[t] and rows[t][0][2] == BLANK):
+            return t
+        return None
+
+    def select_track(self, t):
+        self.sel_track, self.selected = t, None
+        self.update()
+
     def mousePressEvent(self, ev):
+        t = self._track_label_at(ev.position())
+        if t is not None:
+            self.select_track(t)
+            self.trackSelected.emit(t)
+            return
+        self.sel_track = None
         r = self._region_at(ev.position())
         self.selected = r["id"] if r else None
         if r:
