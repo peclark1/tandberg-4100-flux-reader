@@ -676,7 +676,7 @@ class Engine:
             self.s.wear_budget = budget
         self.build_map()
         offsets = self.offset_sequence()
-        plan, whole = [], {}
+        whole = {}
         by_track = {}
         for r in self.regions:
             r.budget = self.s.wear_budget
@@ -688,24 +688,37 @@ class Engine:
                 whole[t] = (regs, why)
         rounds = max([max(r.budget - r.passes for r in regs) for regs, _ in whole.values()] or [0])
         L = self.cart.track_length
+        steps = []          # (attempt round, priority, track, start, step)
         for k in range(rounds):
             for t, (regs, why) in sorted(whole.items()):
                 if any(r.budget - r.passes > k for r in regs):
-                    plan.append({"kind": "track", "region": None, "regions": [r.id for r in regs], "track": t,
-                                 "direction": self.cart.direction(t), "offset": 0, "start": 0.0, "end": float(L),
-                                 "why": why, "status": "pending"})
+                    steps.append((k, 1, t, 0.0, {
+                        "kind": "track", "region": None, "regions": [r.id for r in regs], "track": t,
+                        "direction": self.cart.direction(t), "offset": 0, "start": 0.0, "end": float(L),
+                        "why": why, "status": "pending"}))
+        with self.blocks_lock:
+            unseen = {r.id: sum(1 for a in r.addrs if self.blocks.get((r.track, a), {}).get("src") == "missing")
+                      for r in self.regions}
         for r in self.regions:
             if r.track in whole:
                 continue
             left = r.budget - r.passes
+            # blocks never seen at all (e.g. where the capture dropped out) are probably intact: read them first
+            prio = 0 if unseen.get(r.id, 0) * 2 >= len(r.addrs) else 1
             for k in range(max(0, left)):
                 n = r.passes + k                                    # attempt index for this region
                 d = REVERSE if (n % 2 == 0) == (self.cart.direction(r.track) == FORWARD) else FORWARD
                 if not self.b.capabilities().get("read_against_direction", True):
                     d = self.cart.direction(r.track)
-                plan.append({"kind": "region", "region": r.id, "track": r.track, "direction": d,
-                             "offset": offsets[n % len(offsets)], "start": r.start, "end": r.end,
-                             "status": "pending"})
+                steps.append((k, prio, r.track, r.start, {
+                    "kind": "region", "region": r.id, "track": r.track, "direction": d,
+                    "offset": offsets[n % len(offsets)], "start": r.start, "end": r.end, "status": "pending"}))
+        # 2026-12-29 (SAVSYS volume 1): all whole-track rounds came before any region step, the tape gave out in
+        # round 2, and a 302-block stretch on track 6 that was simply never captured (an analyzer dropout in the
+        # survey) was never re-read. Now: round by round (every region's first attempt before any second one),
+        # never-seen stretches first in each round, then by track and position.
+        steps.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
+        plan = [st for *_, st in steps]
         for t, (regs, why) in sorted(whole.items()):
             self.log(f"plan: track {t} re-read in whole passes ({why}; {sum(len(r.addrs) for r in regs)} bad blocks "
                      f"in {len(regs)} regions)")

@@ -59,14 +59,37 @@ Next: a run on the SLR5, then `compare_projects.py` against this one.
 
 ---
 
-## SAVSYS volume 1 (1994)
+## SAVSYS volume 1 (1994) — volume `SAVSYS0`
 
-OS/400 SAVSYS, volume 1, written 1994. The drive reports QIC-120, 15 tracks; all 15 tracks hold data (track 14
-partly), about 17,758 blocks per track. Write-protected.
+OS/400 SAVSYS, volume 1 (volume label `SAVSYS0`, `R01M00`), written 1994-09-07 (labels: day 94250). QIC-120,
+15 tracks, all holding data (track 14 partly), ~17,760 blocks per track. Write-protected. The volume ends in an
+`EOV1` label: `QSS1.L2924.A01` continues on volume 2.
+
+Content: 26 tapemarks; labelled files `QFILEIML`, `QFILEMCD` (57.7 MB), `QFILEIPL`, `QFILEIN`, `QFILE`, `QSYS`
+(44.0 MB), `QSS1.L2924.A00`, `QSS1.L2924.A01` (continues).
 
 | Date | Project | Drive | Passes | Tape blocks | Bad | Notes |
 |---|---|---|---|---|---|---|
-| 2026-12-28 | `20261228-181743` | SLR5 | 24 (survey) | ~262,000 | 3,370 after the survey, in 400 regions | 259,612 good + 293 recovered; worst tracks 13 (597 bad), 11 (298), 3; re-reads and export to follow |
+| 2026-12-28 | `20261228-181743` survey | SLR5 | 24 | 263,246 | 3,370 in 400 regions | 259,612 good + 293 recovered |
+| 2026-12-28/29 | same, re-reads | SLR5 | 103 in all (90 decoded) | 263,246 | **638** | whole-track re-reads of every damaged track (round 1), round 2 stopped twice when the tape bound on track 3 near BOT; the tape is now shedding its coating (on the brake band) and will not be read again |
+
+Final export (2026-12-29, with `repair_block.py`): 257,809 records, 26 tapemarks, 131,998,208 bytes, **638 bad**
+(10 blocks rebuilt offline from 2–5 damaged copies each, expected false matches ≤ 0.044 each):
+
+| Object | Bad | |
+|---|---|---|
+| `QFILEMCD` (file004) | 381 | **302 never captured** (track 6, tape blocks 118340–118641: an analyzer dropout in the survey, then never re-read — see below), 78 CRC-bad, 1 missing |
+| `QSS1.L2924.A01` (files 022–024) | 213 | 211 CRC-bad, 2 missing |
+| `QSYS` (file016) | 41 | 40 CRC-bad, 1 missing |
+| `QFILEIML` data (file001) | 3 | CRC-bad |
+
+By track: 0: 8, 1: 12, 2: 10, 3: 31, 4: 11, 5: 9, **6: 307**, 7: 6, 8: 6, 9: 13, 10: 6, 11: 7, 12: 7, **13: 192**,
+14: 13.
+
+The 302-block stretch on track 6 was not damage: the survey's capture dropped out there (pass 9 ended at
+118339, the resumed pass 10 began at 118642). The plan gave track 6 region passes, but all whole-track rounds
+came first and the tape gave out in round 2 before any region step ran. Fixed 2026-12-29: plans now go round by
+round, and stretches never seen at all come first.
 
 ---
 

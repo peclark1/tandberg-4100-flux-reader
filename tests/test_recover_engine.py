@@ -373,3 +373,31 @@ def test_stray_good_block_far_beyond_the_track_is_not_counted():
     assert e.blocks[(0, far)]["state"] == UNREAD and e.blocks[(0, far)]["doubtful"]
     assert not any(b.get("src") == "missing" and a > bpt for (t, a), b in e.blocks.items() if t == 0)
     assert e.cart.blocks_per_track <= bpt + 1
+
+
+def test_plan_order_never_seen_first_and_round_by_round():
+    """SAVSYS vol 1: whole-track rounds ran before any region step and a 302-block stretch the survey never
+    captured (analyzer dropout) was never re-read before the tape gave out."""
+    d, e = make()
+    e.setup(True)
+    e.survey()
+    damaged = sorted({r.track for r in e.regions if r.unrecovered})
+    assert len(damaged) >= 2
+    t_whole, t_gap = damaged[0], damaged[-1]
+    gap = [r for r in e.regions if r.track == t_gap and r.unrecovered][-1]
+    with e.blocks_lock:
+        for a in gap.addrs:
+            e.blocks[(t_gap, a)]["src"] = "missing"
+    e.s.whole_track, e.s.whole_track_tracks = "never", str(t_whole)
+    plan = e.make_plan(budget=2)
+    first = plan[0]
+    assert first["kind"] == "region" and first["track"] == t_gap            # the never-seen stretch first
+    assert e._region_by_id(first["region"]).addrs == gap.addrs
+    seen, second = set(), None
+    for i, st in enumerate(plan):
+        key = st["region"] if st["kind"] == "region" else ("track", st["track"])
+        if key in seen and second is None:
+            second = i
+        seen.add(key)
+    first_track = min(i for i, st in enumerate(plan) if st["kind"] == "track")
+    assert second is not None and first_track < second             # round 1 complete before any 2nd attempt
