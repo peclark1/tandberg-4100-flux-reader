@@ -412,3 +412,20 @@ GB, during the rest). If sigrok-cli's file writes ever block on a busy disk, it 
 and the FX2's FIFO overflows; a RAM file never blocks. It needs 2.5 GB free in that folder (a whole track at
 16 MS/s is about 1.2 GB), else the capture goes straight to the project as before. Captures are raw 1-byte-per-
 sample binary (`-O binary`), not `.sr` session files: no compression work while streaming.
+
+
+## Two fixes from SAVSYS volume 1 (2026-12-29)
+
+**Stray block numbers.** A re-read of track 13 (timing quality 12) produced one false "good" block at track
+position ~49,269 on a track of ~17,760 (a CRC match on a garbled block, or a garbled number). `_learn_size`
+grew blocks_per_track to 49,270; after a restart `_mark_missing` filled the gap with ~31,000 "missing" bad
+blocks, and the map, the damage regions and the plan (144 steps) with them. Now `Engine._trim_wild` drops good
+block numbers that lie more than 1,024 beyond the rest of their track in groups of at most 3 (back to unread,
+flagged doubtful; the readings stay in the database), removes "missing" marks outside the real range, puts
+blocks_per_track and the track's highest tape number back, and on load rebuilds the map and asks for a new plan.
+
+**Window freezes.** A results event carried one item per damaged block of the pass, and the activity panel
+built a row widget for every item before trimming the list to 300: a whole-track re-read of that track sent
+~32,000 items and the window stopped responding. The panel now counts all items and draws only the newest 300
+(40,000 items: 0.3 s); the engine sends every recovered block and at most 400 items per event, with the full
+counts, and one event per whole-track re-read. `map_data` groups the blocks once instead of once per track.

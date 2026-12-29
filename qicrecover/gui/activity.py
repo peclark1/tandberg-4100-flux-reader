@@ -202,18 +202,26 @@ class ActivityPanel(Card):
         w.setStyleSheet(f"background:{T.ROW};border-radius:6px;padding:6px 8px;font-size:13px")
         return w
 
-    def on_results(self, items):
-        for it in items:
+    FEED_MAX = 300
+
+    def on_results(self, items, counts=None):
+        # 2026-12-29: a whole-track re-read sent one item per damaged block (tens of thousands with a stray block
+        # number on the track); building a row widget for each, then trimming to 300, froze the window for
+        # minutes. Count them all, draw only the newest FEED_MAX.
+        blocks = [it for it in items if it["kind"] == "block"]
+        ok_n, fail_n = counts or (sum(1 for it in blocks if it["ok"]), sum(1 for it in blocks if not it["ok"]))
+        self.n_ok += ok_n
+        self.n_fail += fail_n
+        self.feed.setUpdatesEnabled(False)
+        for it in items[-self.FEED_MAX:]:
             if it["kind"] == "track":
                 rest = it["text"].split(": ", 1)[-1]
                 w = self._row("▸", T.MUTED, f"track {it['track']}", rest)
             elif it["ok"]:
-                self.n_ok += 1
                 off = f" · offset {it['offset']:+d}" if it.get("offset") else ""
                 w = self._row("✓", T.GOOD_FG, f"{it['addr']:,}",
                               f"recovered on try {it['attempt']}{off} · {it.get('how', '')}")
             else:
-                self.n_fail += 1
                 off = f" · offset {it['offset']:+d}" if it.get("offset") else ""
                 w = self._row("✕", T.BAD, f"{it['addr']:,}",
                               f"{it.get('missing', '?')} of {it.get('total', 512)} bytes still failing · "
@@ -222,17 +230,17 @@ class ActivityPanel(Card):
             li.setSizeHint(w.sizeHint())
             self.feed.insertItem(0, li)
             self.feed.setItemWidget(li, w)
-        while self.feed.count() > 300:
+        while self.feed.count() > self.FEED_MAX:
             self.feed.takeItem(self.feed.count() - 1)
+        self.feed.setUpdatesEnabled(True)
         if self.n_ok or self.n_fail:
             self.tally.setText(f"This session: <span style='color:{T.OK_FG}'>{self.n_ok:,} recovered by "
                                f"re-reads</span> · <span style='color:{T.BAD_FG}'>{self.n_fail:,} attempts still "
                                "failing</span>")
-        if items and items[0]["kind"] == "block":
-            ok = sum(1 for i in items if i["ok"])
+        if blocks:
             self.set_phase(self.run_phase)
-            self.detail.setText(f"Attempt finished: {ok} of {len(items)} damaged blocks recovered" +
-                                (", the rest still failing" if ok < len(items) else ""))
+            self.detail.setText(f"Attempt finished: {ok_n:,} of {ok_n + fail_n:,} damaged blocks recovered" +
+                                (", the rest still failing" if fail_n else ""))
         self._show_feed()
 
 

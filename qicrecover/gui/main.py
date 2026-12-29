@@ -819,7 +819,7 @@ class MainWindow(QMainWindow):
         elif e == "rest":
             self.activity.on_rest(ev)
         elif e == "results":
-            self.activity.on_results(ev["items"])
+            self.activity.on_results(ev["items"], ev.get("counts"))
         elif e == "alignment_point":
             if self.recovery.isVisible():
                 self.recovery.on_point(ev)

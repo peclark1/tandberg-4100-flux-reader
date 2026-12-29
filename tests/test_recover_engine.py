@@ -352,3 +352,24 @@ def test_whole_track_override_and_auto():
     e.s.whole_track_min_regions, e.s.whole_track_travel_frac = 10_000, 10.0
     plan = e.make_plan(budget=1)
     assert all(p["kind"] == "region" for p in plan)
+
+
+def test_stray_good_block_far_beyond_the_track_is_not_counted():
+    """2026-12-28 SAVSYS vol 1: one false "good" block at track position ~49,269 (track ~17,760) grew
+    blocks_per_track to 49,270 and, after a restart, 31,000 "missing" bad blocks. It must not count."""
+    from qicrecover.engine import GOOD, UNREAD
+    d, e = make()
+    e.setup(True)
+    e.survey()
+    bpt = e.cart.blocks_per_track
+    bad0 = e._counts()["bad"] if hasattr(e, "_counts") else None
+    far = bpt + 30_000
+    with e.blocks_lock:
+        e.blocks[(0, far)] = {"state": GOOD, "reads": 1, "fails": [], "src": "flux"}
+    e.cart.blocks_per_track = far + 1             # what the old _learn_size did
+    e._mark_missing(0)                            # what a restart did: ~30,000 "missing"
+    assert sum(1 for (t, a), b in e.blocks.items() if t == 0 and b.get("src") == "missing") > 20_000
+    e._learn_size()
+    assert e.blocks[(0, far)]["state"] == UNREAD and e.blocks[(0, far)]["doubtful"]
+    assert not any(b.get("src") == "missing" and a > bpt for (t, a), b in e.blocks.items() if t == 0)
+    assert e.cart.blocks_per_track <= bpt + 1

@@ -198,9 +198,16 @@ class Engine:
             self._merge(track, addr, bool(ok), json.loads(bad), src)
         self.pass_count = self.db.execute("select count(*) from passes").fetchone()[0]
         if self.cart:
+            bpt = self.cart.blocks_per_track
             self._learn_size()
             for t in sorted(self.track_done):          # missing-block marks live only in memory: redo them
                 self._mark_missing(t)
+            if self.cart.blocks_per_track < bpt and self.regions:
+                self.build_map()
+                if self.plan:
+                    self.plan = []
+                    self.log("the damage map changed (stray block numbers no longer count): make the re-read plan "
+                             "again", "warn")
         if self.cart and any([self._drop_doubtful(t) for t in sorted(self.track_done)]):
             if self.regions:
                 self.build_map()
@@ -493,17 +500,75 @@ class Engine:
         self.track_top = tt
         return tb
 
+    WILD_GAP = 1024        # good blocks this far beyond the rest of their track ...
+    WILD_MAX = 3           # ... and no more of them than this: not real (see _trim_wild)
+
+    def _trim_wild(self):
+        """A "good" block whose number lies far beyond every other good block of its track is not a real block:
+        on 2026-12-28 a re-read of SAVSYS volume 1 track 13 (timing quality 12) produced one at track position
+        ~49,269 on a track of ~17,760. It grew blocks_per_track to 49,270 and, after a restart, _mark_missing
+        filled the gap with 31,000 "missing" bad blocks (and the map, plan and GUI with them). Per track, good
+        block numbers separated from the main body by more than WILD_GAP, in groups of at most WILD_MAX, go back
+        to unread (flagged doubtful; the readings stay in the database), and "missing" marks outside the
+        remaining range are removed. Returns {track: [numbers]}."""
+        out = {}
+        with self.blocks_lock:
+            by = {}
+            for (t, a), b in self.blocks.items():
+                if b["state"] in (GOOD, RECOVERED):
+                    by.setdefault(t, []).append(a)
+            for t, good in by.items():
+                good.sort()
+                groups, cur = [], [good[0]]
+                for a in good[1:]:
+                    if a - cur[-1] > self.WILD_GAP:
+                        groups.append(cur)
+                        cur = []
+                    cur.append(a)
+                groups.append(cur)
+                if len(groups) < 2:
+                    continue
+                main = max(groups, key=len)
+                wild = [a for g in groups if g is not main and len(g) <= self.WILD_MAX for a in g]
+                if not wild:
+                    continue
+                keep = [a for g in groups if not (g is not main and len(g) <= self.WILD_MAX) for a in g]
+                lo, hi = min(keep), max(keep)
+                for a in wild:
+                    b = self.blocks[(t, a)]
+                    b["state"], b["doubtful"] = UNREAD, True
+                for k in [k for k, b in self.blocks.items() if k[0] == t and b.get("src") == "missing"
+                          and b["state"] == BAD and not lo <= k[1] <= hi]:
+                    del self.blocks[k]
+                out[t] = wild
+                base = (self.track_base or {}).get(t)
+                if base is not None:          # the track's highest tape number: back to the real top
+                    for tops in (self.track_top, getattr(self.b, "track_top", None)):
+                        if isinstance(tops, dict) and t in tops:
+                            tops[t] = base + hi
+        for t, wild in sorted(out.items()):
+            self.log(f"track {t}: good block number(s) {', '.join(map(str, wild))} lie far beyond the rest of the "
+                     "track - not counted (most likely a false CRC match)", "warn")
+        return out
+
     def _learn_size(self, ended_at_eot=None):
         """blocks_per_track and track_length start as estimates. Grow them to what the tape shows: the highest
         good block number seen, and where the drive itself stopped at EOT on a forward track (2026-12-27: a
-        QIC-120 cartridge with over 16,000 blocks per track and EOT at ~48,200 counts, vs 44,600 estimated)."""
+        QIC-120 cartridge with over 16,000 blocks per track and EOT at ~48,200 counts, vs 44,600 estimated).
+        Stray good blocks far beyond their track do not count (_trim_wild), and a size grown from one is put
+        back."""
         c = self.cart
         changed = []
+        trimmed = self._trim_wild()
         with self.blocks_lock:
             top = max((a for (t, a), b in self.blocks.items() if b["state"] in (GOOD, RECOVERED)), default=-1)
         if top + 1 > c.blocks_per_track:
             c.blocks_per_track = top + 1
             changed.append(f"{top + 1} blocks per track")
+        elif trimmed and top >= 0 and c.blocks_per_track > top + 1 + self.WILD_GAP:
+            # grown from a stray block: back to the highest real one (it grows again as more of the tape is read)
+            c.blocks_per_track = top + 1
+            changed.append(f"{top + 1} blocks per track (put back: it had grown from a stray block number)")
         if ended_at_eot and ended_at_eot > c.track_length:
             c.track_length = int(round(ended_at_eot))
             changed.append(f"track length {c.track_length} counts")
@@ -1066,12 +1131,19 @@ class Engine:
         before = self._snapshot()
         self.ctx = {"kind": "reread"}
         self._pass("reread", t, direction, None, None, reason=f"whole-track re-read of track {t}")
+        items = []
         for r in regs:
             r.passes += 1
-            self._block_results(r, before, r.passes, direction)
+            items += self._block_results(r, before, r.passes, direction, emit=False)
+        ok = sum(1 for i in items if i["ok"])
+        self.log(f"track {t}: whole-track re-read recovered {ok:,} of {len(items):,} damaged blocks")
+        self._emit_results(items)
 
-    def _block_results(self, r: Region, before, attempt, direction, offset=0):
-        """Per-block outcome of one re-read attempt, in the order the head met them."""
+    RESULTS_MAX = 400      # per results event: every recovered block, failing ones up to this many
+
+    def _block_results(self, r: Region, before, attempt, direction, offset=0, emit=True):
+        """Per-block outcome of one re-read attempt, in the order the head met them. emit=False: return the
+        items instead (a whole-track re-read sends one event for all its regions)."""
         rising = direction == self.cart.direction(r.track)
         items = []
         with self.blocks_lock:
@@ -1099,8 +1171,19 @@ class Engine:
                                   "text": f"Block {a:,}: {missing} of {self.cart.block_bytes} bytes still "
                                           f"failing after attempt {attempt}" +
                                           (f" (head offset {offset:+d})" if offset else "")})
+        if not emit:
+            return items
+        self._emit_results(items)
+
+    def _emit_results(self, items):
+        counts = [sum(1 for i in items if i["ok"]), sum(1 for i in items if not i["ok"])]
+        if len(items) > self.RESULTS_MAX:
+            ok = [i for i in items if i["ok"]]
+            fail = [i for i in items if not i["ok"]]
+            keep = set(map(id, ok + fail[:max(0, self.RESULTS_MAX - len(ok))]))
+            items = [i for i in items if id(i) in keep]
         if items:
-            self.emit({"event": "results", "items": items})
+            self.emit({"event": "results", "items": items, "counts": counts})
 
     def export(self):
         rep = os.path.join(self.dir, "report.txt")
@@ -1490,12 +1573,15 @@ class Engine:
         if not self.cart:
             return {"cartridge": None}
         snap = self._snapshot()
+        by_track = {}
+        for (tr, a) in snap:                           # one pass over the blocks, not one per track
+            by_track.setdefault(tr, []).append(a)
         rows = []
         for t in range(self.cart.tracks):
             if t in self.track_blank:
                 rows.append([[0, self.cart.blocks_per_track, BLANK]])
                 continue
-            addrs = sorted(a for (tr, a) in snap if tr == t)
+            addrs = sorted(by_track.get(t, ()))
             row, run = [], None
             for a in addrs:
                 st = snap[(t, a)]
