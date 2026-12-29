@@ -168,6 +168,8 @@ on the SLR5 (`prime_speed="drive"` in the profile) instead of writing `$2060` in
 
 ## COBOL tape on the SLR5 at the right speed (2026-12-28, project `cobol-slr5-try2`)
 
+(Per-tape results of all runs and drives: [TAPES.md](TAPES.md).)
+
 Setup: "read speed 12, as the drive chose it (cartridge byte: 14)". Survey: track 0 forward quality **44**,
 17,191 good; track 1 reverse quality **21**, 17,217 good, 1 bad; track 2 forward quality **48-49**; track 3 no
 data (end of recording). The 303 "bad" blocks on track 2 were the gap left by an analyzer dropout; one re-read
