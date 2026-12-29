@@ -7,11 +7,14 @@ to every connected client. If the last client disconnects while the tape is movi
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
+import os
 import queue
 import socketserver
 import sys
 import threading
+import time
 import traceback
 
 from .drive import DriveError
@@ -172,6 +175,41 @@ def make_backend(a):
     return RealDrive(port=a.serial, tape=a.tape, rate=a.rate, capture_tmp=a.capture_tmp)
 
 
+LOCK_EXIT = 3       # exit code: another engine holds the project, the serial port or the tape device
+
+
+def take_lock(path, what):
+    """Exclusive lock held for the life of this engine (released by the OS even if it is killed). 2026-12-29: two
+    windows were open on the same project and drive; the drive got reset and rewound."""
+    f = open(path, "a+")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        f.seek(0)
+        holder = f.read().strip() or "another process"
+        print(f"{what} is already in use by another qicrecover engine ({holder}). Close the other window first "
+              f"(or end that process).", file=sys.stderr, flush=True)
+        sys.exit(LOCK_EXIT)
+    f.seek(0)
+    f.truncate()
+    f.write(f"pid {os.getpid()}, started {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+    f.flush()
+    return f
+
+
+def watch_parent(ppid, shutdown):
+    """--exit-with-parent: when the window that started this engine is gone (force-quit), stop the tape and
+    shut down instead of running on unseen."""
+    def run():
+        while True:
+            time.sleep(1.0)
+            if os.getppid() != ppid:
+                print("window gone: stopping the tape and shutting down", file=sys.stderr, flush=True)
+                shutdown()
+                return
+    threading.Thread(target=run, daemon=True).start()
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     g = ap.add_mutually_exclusive_group(required=True)
@@ -193,13 +231,27 @@ def main(argv=None):
                     help="simulator: the tape goes slack (and slips) after N motions")
     ap.add_argument("--write-offset", type=int, default=0, metavar="STEPS",
                     help="simulator: tape was written by a drive whose head sat STEPS off centre")
+    ap.add_argument("--exit-with-parent", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
+    os.makedirs(a.project, exist_ok=True)
+    locks = [take_lock(os.path.join(a.project, ".engine.lock"), f"project {a.project}")]
+    if a.real:
+        for dev in (a.serial, a.tape):
+            locks.append(take_lock(f"/tmp/qicrecover-{os.path.basename(dev)}.lock", dev))
     backend = make_backend(a)
     hub = Hub(lambda emit: Engine(backend, a.project, emit=emit))
     Handler.hub = hub
     with Server(("127.0.0.1", a.port), Handler) as srv:
         print(f"qicrecover engine listening on 127.0.0.1:{a.port} ({'simulator' if a.sim else 'real drive'})",
               flush=True)
+        if a.exit_with_parent:
+            def shutdown():
+                try:
+                    hub.engine.request_stop()
+                    backend.stop()
+                finally:
+                    srv.shutdown()
+            watch_parent(os.getppid(), shutdown)
         try:
             srv.serve_forever()
         finally:

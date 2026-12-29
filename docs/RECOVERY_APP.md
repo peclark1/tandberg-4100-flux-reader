@@ -429,3 +429,10 @@ built a row widget for every item before trimming the list to 300: a whole-track
 ~32,000 items and the window stopped responding. The panel now counts all items and draws only the newest 300
 (40,000 items: 0.3 s); the engine sends every recovered block and at most 400 items per event, with the full
 counts, and one event per whole-track re-read. `map_data` groups the blocks once instead of once per track.
+
+**One engine per project and per drive.** On 2026-12-29 two windows were open on the same project and drive
+(the first had stopped responding and was force-quit, which left its engine running); the drive got reset and
+rewound. The engine now takes exclusive locks on `PROJECT/.engine.lock` and, for a real drive,
+`/tmp/qicrecover-ttyUSB0.lock` and `/tmp/qicrecover-nst0.lock` (released by the OS when the process ends, however
+it ends). A second engine exits at once (code 3) and the window says which one holds it. An engine started by a
+window (`--exit-with-parent`) stops the tape and shuts down within a second when that window is gone.

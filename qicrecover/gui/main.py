@@ -17,6 +17,7 @@ import html
 import os
 import socket
 import subprocess
+import tempfile
 import sys
 import time
 
@@ -982,7 +983,19 @@ def main(argv=None):
             cmd += ["--write-offset", a.sim_write_offset]
         if a.sim and a.sim_dropout is not None:
             cmd += ["--dropout", a.sim_dropout]
-        proc = subprocess.Popen(cmd, cwd=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+        cmd += ["--exit-with-parent"]
+        err = tempfile.TemporaryFile(mode="w+")
+        proc = subprocess.Popen(cmd, stderr=err,
+                                cwd=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+        t0 = time.time()
+        while time.time() - t0 < 1.5 and proc.poll() is None:    # a lock refusal comes at once
+            time.sleep(0.05)
+        if proc.poll() is not None:
+            err.seek(0)
+            msg = err.read().strip().splitlines()
+            QMessageBox.critical(None, "QIC tape recovery",
+                                 (msg[-1] if msg else f"the engine did not start (exit {proc.returncode})"))
+            return 1
     w = MainWindow(port, proc, sim=not a.real)
     w.show()
     if a.screenshot:
