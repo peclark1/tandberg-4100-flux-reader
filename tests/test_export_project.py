@@ -53,6 +53,9 @@ def test_export_two_tracks(tmp_path):
     good = sum(1 for (k, d, bad), want in zip(recs, blocks) if not bad and d == want)
     assert good >= 58                                   # all but the damaged one (and maybe a neighbour)
     rep = open(P / "export" / "report.txt").read()
+    assert "tapemarks (" in rep and "blocks rebuilt rather than read cleanly" in rep
+    man = open(P / "export" / "blocks.csv").read().splitlines()
+    assert man[0].startswith("tape_block,") and len(man) > 10
     assert "track 1 block" in rep
 
 

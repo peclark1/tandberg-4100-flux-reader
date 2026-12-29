@@ -524,3 +524,17 @@ lower. The weak (light) stretch on track 3 is the run-up read with the fouled he
 
 *After the read: blocks recovered, still bad, and the timing quality of the blocks read cleanly before.*
 
+## Export manifest (2026-12-29)
+
+Every export also writes `export/blocks.csv`: one row per tape block with its track, tape file and saved object,
+where its data came from (`read`, `read (tracking-PLL retry)`, `combined from damaged reads`, `rebuilt from damaged
+reads`, `rebuilt by tape ECC`, `bad (best damaged read ...)`, `missing (zero-filled ...)` or `tapemark`), and how
+many reads of that block number there were, how many were CRC-good and how many saw a filemark. The report lists
+the blocks rebuilt rather than read cleanly, and every tapemark with its evidence (reads that saw a filemark, of
+them CRC-good, all reads) and the files either side, so a doubtful tapemark inside a file can be checked.
+
+Records in `tape.tap` are 512 bytes by default: QIC-120/150 has only 512-byte blocks on the tape, so a larger
+record size is a choice made at export, not something read from the tape. `tools/export_project.py PROJECT
+--record-size N` groups the data between tapemarks into N-byte records, for an image that has to match one made
+with `dd bs=N`.
+

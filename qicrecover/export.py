@@ -310,8 +310,49 @@ def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=p
         t = max((t for t, b in base.items() if b < x), default=0)
         return f"track {t} block {x - base.get(t, 0)}"
 
+    # per-block manifest: where every block of the image came from, so a genuine read can be told from a
+    # reconstruction or a filled gap (blocks.csv), and the evidence for every tapemark (report)
+    seen, good_n, fm_n, fm_good = (collections.Counter() for _ in range(4))
+    for b in blocks:
+        if b.addr is None or b.addr < 0:
+            continue
+        seen[b.addr] += 1
+        good_n[b.addr] += bool(b.crc_ok)
+        fm_n[b.addr] += bool(b.filemark)
+        fm_good[b.addr] += bool(b.filemark and b.crc_ok)
+
+    def status(x):
+        b = by.get(x)
+        if b is None:
+            return "missing (zero-filled, flagged bad in the .tap)"
+        if b.filemark:
+            return "tapemark"
+        if not b.crc_ok:
+            return "bad (best damaged read, flagged bad in the .tap)"
+        return {"flux": "read", "dpll-retry": "read (tracking-PLL retry)", "multipass": "combined from damaged reads",
+                "repair": "rebuilt from damaged reads", "ecc": "rebuilt by tape ECC"}.get(b.source, b.source)
+
+    with open(os.path.join(out, "blocks.csv"), "w") as f:
+        f.write("tape_block,track_block,file,status,reads,crc_good_reads,filemark_reads\n")
+        for x in range(lo, hi + 1):
+            f.write(f"{x},\"{where(x)}\",\"{file_of(x)}\",\"{status(x)}\",{seen[x]},{good_n[x]},{fm_n[x]}\n")
+    marks = [it.addrs[0] for it in items if it.kind == "tapemark" and it.addrs]
+    rebuilt = [x for x in range(lo, hi + 1) if x in by and by[x].crc_ok and by[x].source not in ("flux", "dpll-retry")
+               and not by[x].filemark]
+
     with open(os.path.join(out, "report.txt"), "w") as f:
         f.write("\n".join(log_lines) + "\n\n")
+        f.write(f"blocks rebuilt rather than read cleanly ({len(rebuilt)}):\n")
+        for x in rebuilt:
+            f.write(f"  {x}  ({where(x)}, {file_of(x)}) - {status(x)}\n")
+        f.write(f"\ntapemarks ({len(marks)}) - reads that saw a filemark / of them CRC-good / all reads of that "
+                "block number; the files either side:\n")
+        for x in marks:
+            before = next((lb[:21].strip() for k, a0, a1, size, labels in files if a1 == x - 1 for lb in labels[:1]),
+                          "data")
+            f.write(f"  {x}  ({where(x)}): {fm_n[x]}/{fm_good[x]}/{seen[x]}, after {file_of(x - 1)} [{before}], "
+                    f"before {file_of(x + 1)}\n")
+        f.write("\n")
         f.write(f"passes used: {used}\n")
         f.write(f"bad or missing tape blocks ({len(bad)}):\n")
         for x in bad:
@@ -320,7 +361,7 @@ def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=p
         for k, a0, a1, size, labels in files:
             for lb in labels:
                 f.write(f"  file{k:03d}: {lb.rstrip()}\n")
-    log(f"report: {os.path.join(out, 'report.txt')}")
+    log(f"report: {os.path.join(out, 'report.txt')}; per-block manifest: {os.path.join(out, 'blocks.csv')}")
     return {"tap": tap, "report": os.path.join(out, "report.txt"), "files": n, "blocks": len(by),
             "bad": len(bad), "bad_blocks": [(x, where(x), file_of(x)) for x in bad],
             "combined": [os.path.basename(os.path.normpath(q)) for q in combined], "repaired": repaired,
