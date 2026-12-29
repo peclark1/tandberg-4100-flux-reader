@@ -191,6 +191,12 @@ The SLR5 read block 13669, which no 4100 read had. 19644 and 25743 (track 1, fil
 both drives and with 31 passes between them - most likely damage on the tape itself. Every block the two drives
 both read is byte-identical.
 
+### Reading against the recording direction: no (2026-12-28)
+
+`cobol-slr5-try2` pass 9 (track 1 moved forward, against its direction, captured), decoded as a backwards read
+(`:rev`): same bit cell as a normal read (839 ns), 4 block starts found, 0 CRC-good. As on the 4100, the SLR5
+reads a track only in its own direction; the app keeps `read_against_direction: False`.
+
 ## Still to check on the drive
 
 1. ~~Pins 5/7 carry the same signals~~ (yes). ~~QIC-120 speed index~~ (12). ~~Head status~~ (works).
