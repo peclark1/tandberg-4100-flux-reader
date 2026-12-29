@@ -67,6 +67,11 @@ class Settings:
     align_bad_margin: float = 0.01    # ... and a failed-block fraction within this of the cleanest offset
     capture_resumes: int = 3          # a pass whose capture drops out is resumed in place this many times
     region_gap_counts: float = 40.0   # bad blocks closer than this form one region
+    whole_track: str = "auto"         # re-read a damaged track in whole passes instead of region by region:
+                                      # "auto" (when cheaper on tape: see Engine._track_costs), "always", "never"
+    whole_track_tracks: str = ""      # comma-separated tracks always re-read whole (overrides "auto"/"never")
+    whole_track_min_regions: int = 8  # auto: this many damaged regions on a track -> whole-track passes
+    whole_track_travel_frac: float = 0.75  # auto: ... or region passes travelling this fraction of whole passes
     multipass_max_shared: int = 2     # bytes lost in every reading that the CRC search can still resolve
     poll_s: float = 0.25
 
@@ -566,24 +571,79 @@ class Engine:
                 n += 1
         return n
 
+    def _track_costs(self, t, regs):
+        """Tape travel (counts) and motor starts of one round of re-reads on track t: region by region versus
+        one whole-track pass. A region pass runs up before the region and carries on past it, and with reads
+        only in the track's own direction each one also needs a positioning pass back; a whole-track pass reads
+        end to end and needs at most one pass back to the track's start."""
+        L = self.cart.track_length
+        back = 1 if self.b.capabilities().get("read_against_direction", True) else 2
+        reg = sum(((r.end - r.start) + 2 * self.s.reread_runup_counts + self.s.reread_margin_counts) * back
+                  for r in regs)
+        return {"regions_travel": reg, "regions_starts": 2 * len(regs), "track_travel": 2 * L, "track_starts": 2}
+
+    def _whole_track_choice(self, t, regs):
+        """'track' or 'regions' for track t, and why."""
+        forced = {int(x) for x in self.s.whole_track_tracks.replace(" ", "").split(",") if x.strip().isdigit()}
+        if t in forced:
+            return "track", "chosen for this track"
+        mode = self.s.whole_track
+        if mode == "always":
+            return "track", "whole-track re-reads chosen for every damaged track"
+        if mode == "never":
+            return "regions", "region re-reads chosen"
+        c = self._track_costs(t, regs)
+        if len(regs) >= self.s.whole_track_min_regions:
+            return "track", f"{len(regs)} damaged regions"
+        if c["regions_travel"] >= self.s.whole_track_travel_frac * c["track_travel"]:
+            return "track", (f"region passes would travel {c['regions_travel'] / c['track_travel']:.0%} of a "
+                             "whole pass")
+        return "regions", f"{len(regs)} region(s), {c['regions_travel'] / c['track_travel']:.0%} of a whole pass"
+
     def make_plan(self, budget: Optional[int] = None):
-        """Gentle re-read steps for every region with unrecovered blocks, alternating direction."""
+        """Gentle re-read steps. A track whose damage is spread out (many regions, or region passes that would
+        cover most of the track anyway) gets whole-track passes in its own direction instead: one continuous
+        read of every region at once with two motor starts, rather than a start, stop and pass back per region
+        (2026-12-28: SAVSYS volume 1, track 13, 597 bad blocks along the whole track). Other tracks: region by
+        region, alternating direction where the drive can read against it."""
         self._need_cart()
         if budget is not None:
             self.s.wear_budget = budget
         self.build_map()
         offsets = self.offset_sequence()
-        plan = []
+        plan, whole = [], {}
+        by_track = {}
         for r in self.regions:
             r.budget = self.s.wear_budget
+            if r.budget - r.passes > 0 and r.unrecovered > 0:
+                by_track.setdefault(r.track, []).append(r)
+        for t, regs in sorted(by_track.items()):
+            how, why = self._whole_track_choice(t, regs)
+            if how == "track":
+                whole[t] = (regs, why)
+        rounds = max([max(r.budget - r.passes for r in regs) for regs, _ in whole.values()] or [0])
+        L = self.cart.track_length
+        for k in range(rounds):
+            for t, (regs, why) in sorted(whole.items()):
+                if any(r.budget - r.passes > k for r in regs):
+                    plan.append({"kind": "track", "region": None, "regions": [r.id for r in regs], "track": t,
+                                 "direction": self.cart.direction(t), "offset": 0, "start": 0.0, "end": float(L),
+                                 "why": why, "status": "pending"})
+        for r in self.regions:
+            if r.track in whole:
+                continue
             left = r.budget - r.passes
             for k in range(max(0, left)):
                 n = r.passes + k                                    # attempt index for this region
                 d = REVERSE if (n % 2 == 0) == (self.cart.direction(r.track) == FORWARD) else FORWARD
                 if not self.b.capabilities().get("read_against_direction", True):
                     d = self.cart.direction(r.track)
-                plan.append({"region": r.id, "track": r.track, "direction": d, "offset": offsets[n % len(offsets)],
-                             "start": r.start, "end": r.end, "status": "pending"})
+                plan.append({"kind": "region", "region": r.id, "track": r.track, "direction": d,
+                             "offset": offsets[n % len(offsets)], "start": r.start, "end": r.end,
+                             "status": "pending"})
+        for t, (regs, why) in sorted(whole.items()):
+            self.log(f"plan: track {t} re-read in whole passes ({why}; {sum(len(r.addrs) for r in regs)} bad blocks "
+                     f"in {len(regs)} regions)")
         self.plan = plan
         self._set_state("planned")
         return plan
@@ -607,6 +667,23 @@ class Engine:
                 if step["status"] == "pending":
                     self._check_pause()
                 if step["status"] != "pending":
+                    continue
+                if step.get("kind") == "track":
+                    regs = [r for r in (self._region_by_id(x) for x in step["regions"]) if r is not None]
+                    live = [r for r in regs if self._unrecovered(r) > 0 and r.passes < r.budget]
+                    if not live:
+                        step["status"] = "skipped (recovered)" if all(self._unrecovered(r) == 0 for r in regs) \
+                            else "skipped (wear budget used)"
+                        continue
+                    t = step["track"]
+                    self._set_state("rereading", f"step {i + 1}/{len(self.plan)}: whole track {t}")
+                    self._activity("reread", f"Track {t}: whole-track re-read",
+                                   f"{sum(self._unrecovered(r) for r in live):,} bad blocks in {len(live)} regions, "
+                                   f"one continuous pass {step['direction']} ({step.get('why', '')})",
+                                   done=i + 1, total=len(self.plan))
+                    self._reread_track(t, live, step["direction"])
+                    step["status"] = "done"
+                    self._save()
                     continue
                 r = self._region_by_id(step["region"])
                 if r is None or self._unrecovered(r) == 0:
@@ -978,6 +1055,21 @@ class Engine:
                    offset=offset)
         self._block_results(r, before, attempt, direction, offset)
 
+    def _reread_track(self, t, regs, direction):
+        """Whole-track re-read: from the track's start to its end in one pass, as in the survey. Counts as one
+        attempt for every region on the track."""
+        start_end = -120.0 if direction == FORWARD else float(self.cart.track_length - 100)
+        if abs(self.b.position() - start_end) > 2 * self.s.end_zone_counts:
+            back = REVERSE if direction == FORWARD else FORWARD
+            self.ctx = {"kind": "position"}
+            self._pass("position", t, back, None, None, reason=f"wind to the start of track {t}")
+        before = self._snapshot()
+        self.ctx = {"kind": "reread"}
+        self._pass("reread", t, direction, None, None, reason=f"whole-track re-read of track {t}")
+        for r in regs:
+            r.passes += 1
+            self._block_results(r, before, r.passes, direction)
+
     def _block_results(self, r: Region, before, attempt, direction, offset=0):
         """Per-block outcome of one re-read attempt, in the order the head met them."""
         rising = direction == self.cart.direction(r.track)
@@ -1330,6 +1422,15 @@ class Engine:
         L = self.cart.track_length
         for st in self.plan:
             if st["status"] != "pending":
+                continue
+            if st.get("kind") == "track":
+                start = -120.0 if st["direction"] == FORWARD else float(L - 100)
+                finish = float(L) if st["direction"] == FORWARD else -120.0
+                travel = L + (abs(pos - start) if pos is not None else 0)
+                total += travel / COUNTS_PER_S + 2 * self.s.min_rest_s
+                if last_dir and last_dir != st["direction"]:
+                    total += self.s.reverse_rest_s - self.s.min_rest_s
+                pos, last_dir = finish, st["direction"]
                 continue
             lo = max(self.s.end_zone_counts, st["start"] - self.s.runup_counts)
             hi = min(L - self.s.end_zone_counts, st["end"] + self.s.runup_counts)

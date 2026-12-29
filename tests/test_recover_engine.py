@@ -318,3 +318,37 @@ def test_each_track_has_its_own_shape_first_read_is_reference():
     e._slip_check([rd(a) for a in range(c.blocks_per_track)], 1)      # the same shape again: fine
     with pytest.raises(Interlock):                   # real slip on the second read: caught
         e._slip_check([rd(a, extra=0.3) for a in range(c.blocks_per_track)], 1)
+
+
+def test_whole_track_rereads():
+    """Damaged tracks re-read in whole passes: one step per track and attempt, every region counted."""
+    d, e = make()
+    e.setup(True)
+    s1 = e.survey()
+    e.s.whole_track = "always"
+    plan = e.make_plan(budget=2)
+    damaged = {r.track for r in e.regions if r.unrecovered}
+    assert plan and all(p["kind"] == "track" for p in plan)
+    assert {p["track"] for p in plan} == damaged and len(plan) == 2 * len(damaged)
+    s2 = e.run_plan()
+    assert s2["blocks"]["bad"] < s1["blocks"]["bad"]
+    assert all(r.passes <= r.budget for r in e.regions)
+    assert not d.moving()
+
+
+def test_whole_track_override_and_auto():
+    d, e = make()
+    e.setup(True)
+    e.survey()
+    damaged = sorted({r.track for r in e.regions if r.unrecovered})
+    t = damaged[0]
+    e.s.whole_track, e.s.whole_track_tracks = "never", str(t)
+    plan = e.make_plan(budget=1)
+    assert {p["track"] for p in plan if p["kind"] == "track"} == {t}
+    assert all(p["track"] != t for p in plan if p["kind"] == "region")
+    e.s.whole_track, e.s.whole_track_tracks, e.s.whole_track_min_regions = "auto", "", 1
+    plan = e.make_plan(budget=1)
+    assert all(p["kind"] == "track" for p in plan)          # every damaged track has >= 1 region
+    e.s.whole_track_min_regions, e.s.whole_track_travel_frac = 10_000, 10.0
+    plan = e.make_plan(budget=1)
+    assert all(p["kind"] == "region" for p in plan)

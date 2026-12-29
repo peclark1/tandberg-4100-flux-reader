@@ -22,7 +22,7 @@ import time
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QTextCursor
-from PySide6.QtWidgets import (QApplication, QCheckBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QMainWindow,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, QLineEdit, QFrame, QHBoxLayout, QLabel, QMainWindow,
                                QMessageBox, QPlainTextEdit, QProgressBar, QScrollArea, QSizePolicy, QSpinBox,
                                QToolTip, QVBoxLayout, QWidget)
 
@@ -53,7 +53,8 @@ GUIDE = {
     PLAN: ("Planning the re-reads", "<p>Each damaged region gets a few extra passes within a wear budget, "
            "alternating direction and, if the drive can, moving the head slightly off centre on later attempts."
            "</p><p>Passes start from a run-up and carry on past the region, so the tape never stops or reverses on "
-           "a bad spot.</p>"),
+           "a bad spot.</p><p>A track with damage all along it is re-read in whole passes instead, start to end in "
+           "one go: one start and stop rather than one per region.</p>"),
     REREAD: ("What happens next", "<ol style='margin-left:-20px'><li>The tape is wound to a run-up point before "
              "a damaged region.</li><li>The region is read in one smooth pass, carrying on past it.</li><li>The tape "
              "rests between passes, longer before reversing.</li></ol>"
@@ -371,6 +372,17 @@ class MainWindow(QMainWindow):
         form.addRow(label("Extra passes per region", "body"), self.budget)
         form.addRow(label("Rest between motions", "body"), self.rest)
         form.addRow(label("Rest before reversing", "body"), self.rev_rest)
+        self.whole = QComboBox()
+        for key, text in (("auto", "Automatic"), ("always", "Whole track"), ("never", "Regions only")):
+            self.whole.addItem(text, key)
+        self.whole.setToolTip("Automatic: a track with many damaged regions, or whose region passes would travel "
+                              "most of the track anyway, is re-read in whole passes - one start and stop instead "
+                              "of one per region. Whole track: every damaged track. Regions only: never whole.")
+        self.whole_tracks = QLineEdit()
+        self.whole_tracks.setPlaceholderText("e.g. 3, 13")
+        self.whole_tracks.setToolTip("Tracks always re-read in whole passes, whatever the choice above")
+        form.addRow(label("Damaged tracks", "body"), self.whole)
+        form.addRow(label("Whole passes always for tracks", "body"), self.whole_tracks)
         self.vary_off = QCheckBox("Vary the head position on later attempts")
         self.vary_off.setChecked(True)
         self.vary_note = label("", "muted", wrap=True)
@@ -546,7 +558,8 @@ class MainWindow(QMainWindow):
 
     def do_plan(self):
         self.conn.call("settings", min_rest_s=self.rest.value(), reverse_rest_s=self.rev_rest.value(),
-                       wear_budget=self.budget.value(), vary_head_offset=self.vary_off.isChecked())
+                       wear_budget=self.budget.value(), vary_head_offset=self.vary_off.isChecked(),
+                       whole_track=self.whole.currentData(), whole_track_tracks=self.whole_tracks.text())
         self.run_action("make_plan", budget=self.budget.value())
 
     def action_or_pause(self, cmd):
@@ -591,11 +604,23 @@ class MainWindow(QMainWindow):
                 f"{b.get('recovered', 0):,} recovered, <b>{b.get('bad', 0):,} bad</b> in {res.get('regions', 0)} "
                 "damaged regions." if res.get("survey_complete") else "Survey paused.")
         elif ok and cmd == "make_plan":
-            regions = len({s["region"] for s in res})
-            offs = sorted({s.get("offset", 0) for s in res})
+            reg_steps = [s for s in res if s.get("kind") != "track"]
+            trk_steps = [s for s in res if s.get("kind") == "track"]
+            regions = len({s["region"] for s in reg_steps})
+            offs = sorted({s.get("offset", 0) for s in reg_steps})
+            parts = []
+            if trk_steps:
+                why = {}
+                for st in trk_steps:
+                    why.setdefault(st["track"], st.get("why", ""))
+                parts.append(f"{len(trk_steps)} whole-track passes over track{'s' if len(why) > 1 else ''} " +
+                             ", ".join(f"{t} ({html.escape(w)})" for t, w in sorted(why.items())))
+            if reg_steps:
+                parts.append(f"{len(reg_steps)} region passes over {regions} regions" +
+                             (f", head offsets {', '.join(f'{o:+d}' if o else '0' for o in offs)}"
+                              if len(offs) > 1 else ""))
             self.plan_text.setText(
-                f"<span style='color:{T.OK_FG}'>✓</span> {len(res)} re-read passes over {regions} regions" +
-                (f", head offsets {', '.join(f'{o:+d}' if o else '0' for o in offs)}" if len(offs) > 1 else "") + "."
+                f"<span style='color:{T.OK_FG}'>✓</span> " + "; ".join(parts) + "."
                 if res else f"<span style='color:{T.OK_FG}'>✓</span> Nothing to re-read.")
         elif ok and cmd == "run_plan":
             b = res.get("blocks", {})

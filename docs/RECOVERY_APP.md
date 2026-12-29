@@ -376,3 +376,21 @@ file and object it belongs to, taken from the IBM standard labels), and the deco
 From the command line, `tools/export_project.py PROJECT` does the same. `--also` names other projects
 explicitly, and `--no-combine` uses the project's own reads only. `tools/repair_block.py` shows the rebuild
 for single blocks in detail.
+
+
+## Whole-track re-reads (2026-12-28)
+
+Region-by-region re-reads suit a track with a few isolated bad spots. On a track with damage all along it
+(SAVSYS volume 1, track 13: 597 bad blocks) every region costs a positioning pass, a run-up, the read and a stop,
+per attempt - more starts and stops, and usually more travel, than reading the whole track again. The plan now
+decides per track (`Engine._whole_track_choice`):
+
+- **Automatic** (default): whole-track passes when the track has `whole_track_min_regions` (8) or more damaged
+  regions, or when one round of its region passes (run-up and margin included, plus the positioning pass back
+  when the drive can only read in the track's own direction) would travel at least `whole_track_travel_frac`
+  (75 %) of a whole pass and its return.
+- **Whole track** / **Regions only**: for every damaged track; plus a list of tracks that always get whole passes.
+
+A whole-track step reads the track start to end in its own direction (positioned first if needed, like the
+survey) and counts as one attempt for every region on it, within the same wear budget. The plan lists the
+whole-track steps first, round by round, then the region steps; the plan summary names the tracks and why.
