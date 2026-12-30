@@ -56,3 +56,15 @@ def test_unreadable_control_block_that_does_not_fit_is_left_as_blocks():
     assert [len(r.data) for r in recs] == [1024, 512, 512, 512, 1024]
     assert [r.bad for r in recs] == [False, True, True, True, False]
     assert len(dec) == 1 and dec[0]["missing_records"] == 1
+
+
+def test_odd_block_inside_a_record_confirmed_by_the_next_control_block():
+    """SAVSYS 1994 vol 1 block 87783: a repaired data block came back with block type 14."""
+    odd = NS(addr=6, data=bytes([9]) * 512, crc_ok=True, filemark=False, btype=14)
+    by = tape([ctl(1, 1024, 1), dat(2, 1), dat(3, 2), ctl(4, 1024, 2), dat(5, 3), odd, ctl(7, 1024, 3),
+               dat(8, 5), dat(9, 6), fm(10)])
+    items, dec = logical_var(by, log=lambda *x: None)
+    recs = [it for it in items if it.kind == "record"]
+    assert [len(r.data) for r in recs] == [1024, 1024, 1024]
+    assert [r.bad for r in recs] == [False, True, False]
+    assert len(dec) == 1 and "confirms" in dec[0]["what"]

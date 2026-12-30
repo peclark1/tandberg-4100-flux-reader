@@ -186,7 +186,9 @@ def merge(blocks: Iterable, fmt: F.Fmt = None, multipass: bool = True, log=print
                              notes=list(t.notes) + [info])
                 from .blocks import BlockDecoder
                 BlockDecoder(fmt)._parse(nb, False)
-                nb.addr = addr
+                if nb.addr != addr or (fmt.crc_len == 2 and nb.btype >= 0xA):
+                    log(f"addr {addr}: multipass result names block {nb.addr}, type {nb.btype} - not used")
+                    continue
                 best[addr] = nb
                 log(f"addr {addr}: recovered by {info}")
     return best
@@ -453,7 +455,26 @@ def logical_var(by_addr: Dict[int, object], log=print, guess_size=None):
             n, seq = vc
             k = -(-n // 512)
             blocks = [by_addr.get(a + 1 + i) for i in range(k)]
-            if any(x is not None and x.crc_ok and not plain(x) for x in blocks):
+            after = by_addr.get(a + 1 + k)
+            avc = var_control(after)
+            confirmed = (after is not None and after.filemark) or (avc is not None and avc[1] == seq + 1) or \
+                a + 1 + k > hi
+            odd = [a + 1 + i for i, x in enumerate(blocks) if x is not None and x.crc_ok and not plain(x)]
+            if odd and confirmed:
+                # the next control block (or filemark) is exactly where this record's length says it ends: the
+                # odd block is a data block whose type bits were misread or misrebuilt
+                decisions.append({"at": a, "what": f"block(s) {odd} inside record {seq} carry another block "
+                                  "type, but the next control block confirms the record's length - used as data, "
+                                  "record flagged bad", "length": n, "seq": seq})
+                data = b"".join(bytes(x.data) if x is not None else bytes(512) for x in blocks)[:n]
+                items.append(Item("record", data, True, addrs=[a] + [a + 1 + i for i in range(k)]))
+                if last_seq is not None and seq != last_seq + 1:
+                    decisions.append({"at": a, "what": f"record sequence jumps from {last_seq} to {seq}",
+                                      "seq": seq})
+                last_seq = seq
+                a += 1 + k
+                continue
+            if odd:
                 decisions.append({"at": a, "what": "control block's record runs into a non-data block",
                                   "length": n, "seq": seq})
                 k = next(i for i, x in enumerate(blocks) if x is not None and x.crc_ok and not plain(x))

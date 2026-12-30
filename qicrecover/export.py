@@ -108,6 +108,9 @@ def apply_repairs(P, blocks, fmt, log=print):
         if nb.addr != addr:
             log(f"repair of block {addr} names block {nb.addr} in its header - ignored")
             continue
+        if fmt.crc_len == 2 and nb.btype >= 0xA:
+            log(f"repair of block {addr} gives a block type the format does not use ({nb.btype}) - ignored")
+            continue
         log(f"block {addr}: using offline repair ({r.get('info', '')})")
         out.append(nb)
     return out
@@ -365,6 +368,9 @@ def export_project(P, passes=None, with_reverse=False, record_size="auto", log_f
                              crc_stored=int.from_bytes(payload[n + fmt.ctl_len:], "big"),
                              notes=list(by[a].notes) + [info])
                 BlockDecoder(fmt)._parse(nb, False)
+                if fmt.crc_len == 2 and nb.btype >= 0xA:
+                    log(f"block {a}: rebuild gives a block type the format does not use ({nb.btype}) - not used")
+                    continue
                 types = collections.Counter(b.btype for b in copies)
                 if types and nb.btype != types.most_common(1)[0][0]:
                     log(f"block {a}: rebuild changes the block type ({types.most_common(1)[0][0]} -> {nb.btype}) "

@@ -550,6 +550,19 @@ EOF1 count equal to the number of records in its file. Against the old SCSI capt
 4100): 306 of its 309 good-status records are byte-identical to ours; the other 3 were short reads (21,504,
 3,584 and 22,528 bytes) of records we have whole, two of them from CRC-good blocks.
 
+Volume 1 (5,410 readable control blocks): every file's record count now equals its trailer - QFILEIML 113,
+QFILEMCD 2,349, QFILEIPL 3, QFILEIN 9, QFILE 1, QSYS 1,790, A00 1, A01 1,124 (EOV1) - with seven places where an
+unreadable control block was bridged by the sequence numbers, including the 302 never-captured blocks on track 6
+(7 records of 24,576, flagged bad). Against the old SCSI capture: 4,880 of its good-status records are
+byte-identical to ours; 374 of its "good" records are short pieces of records we have whole; in 22 records the
+old capture has one 512-byte block clean that we have bad (a source for filling those in).
+
+Two decoder fixes came out of volume 1: a damaged block whose garbled type bits read "filemark" became a tapemark
+(the two tapemarks inside A01); and a rebuilt block that came back with a block type the format never uses (14,
+block 87783) broke a record in QFILEMCD (+30 records). Now only a CRC-good type nibble (or the filemark data
+pattern) makes a tapemark, rebuilds with a reserved type are rejected, and a record whose end is confirmed by the
+next control block (sequence number + 1) is kept whole even if a block inside it carries another type.
+
 `--record-size auto` (the default, also in the app) rebuilds these records whenever the tape has such control
 blocks, and writes 512-byte records otherwise. Where a control block is unreadable the export says so in the
 report ("record boundaries not taken from a readable control block"): if the gap up to the next good control
