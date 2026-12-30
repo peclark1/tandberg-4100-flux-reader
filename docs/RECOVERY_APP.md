@@ -533,13 +533,18 @@ many reads of that block number there were, how many were CRC-good and how many 
 the blocks rebuilt rather than read cleanly, and every tapemark with its evidence (reads that saw a filemark, of
 them CRC-good, all reads) and the files either side, so a doubtful tapemark inside a file can be checked.
 
-**Record size.** QIC-120/150 has only 512-byte blocks on the tape; the host's own block size is not recorded
-there. But IBM standard labels say it: HDR2 gives the block length and EOF1/EOV1 the number of blocks in the file.
-On SAVSYS 1994 volume 2 every data file was exactly (EOF1 block count) x 24,576 bytes. By default
-(`--record-size auto`) the export now writes each labelled data file in its labelled block size (24,576 here),
-labels and unlabelled tapes as 512-byte records; a record containing any bad 512-byte block is flagged bad.
-`--record-size 512` (or any N) gives fixed records instead.
+**Record size - correction (2026-12-29, evening).** Records are back to 512 bytes by default. The
+variable-length logical records the AS/400 wrote are NOT recoverable from the labels: the EOF1 count is the
+number of logical records (QFILEIML: 113 records of differing lengths, the first four 512, 512, 1,024 and 24,576
+bytes; the 80-byte labels are records too). A Tandberg drive writing variable blocks in QIC-120/150 format adds
+a **control block for every logical record**, recording its length (TDC 4000 SCSI-2 spec, MODE SELECT block size
+000000h; a record of up to 512 bytes takes two physical blocks). On SAVSYS volume 2 the export dropped exactly 309
+non-data blocks = its 309 logical records. Those control blocks have to be decoded to rebuild the records; until
+then `--record-size auto` (labelled block size) is only right for files whose records are all that size.
+`tools/dump_physical.py` writes every physical block, control blocks included, for that work;
+`tools/block_audit.py` lists them.
 
 **Label check.** The report compares every labelled file's data length with its trailer (block count x block
 length) and flags a difference, or more than one tape file between a header and its trailer (an extra
-tapemark inside the data).
+tapemark inside the data). Since the count is of variable-length records, a difference is expected for
+files whose records are not all the HDR2 size.

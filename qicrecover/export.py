@@ -280,7 +280,7 @@ def regroup(items, sections, size_of):
     return out
 
 
-def export_project(P, passes=None, with_reverse=False, record_size="auto", log_fn=print, also=None,
+def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=print, also=None,
                    auto_combine=True, auto_repair=True, progress=None):
     """Decode the project's captures, merge, and write export/tape.tap, export/fileNNN.bin and
     export/report.txt. Returns a dict with the paths and counts. `also`: other project folders made from the
@@ -361,7 +361,7 @@ def export_project(P, passes=None, with_reverse=False, record_size="auto", log_f
     for sec in sections:
         exp = sec["count"] * sec["block"] if sec["count"] is not None and sec["block"] else None
         ok = exp is not None and exp == sec["bytes"]
-        note = ("matches" if ok else
+        note = ("matches (if every record is that size)" if ok else
                 f"DIFFERS by {sec['bytes'] - exp:+,} bytes" if exp is not None else "no block length/count in labels")
         extra = (f"; {len(sec['data'])} tape files between its header and trailer (expected 1): extra tapemark(s) "
                  "inside the data" if len(sec["data"]) > 1 else "")
