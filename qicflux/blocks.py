@@ -224,7 +224,9 @@ class BlockDecoder:
             b.addr = ((b1 & 0x0F) << 16) | (b2 << 8) | b3
             # Filemark data pattern is invalid GCR, so a filemark block shows many GCR "errors";
             # the CRC is computed over the decoded bytes the writing drive used - accept either way.
-            b.filemark = bool(fm_like) or b.btype == F.CN_TD_ECC_FILEMARK
+            # a damaged block's control nibble is garbage: only a CRC-good one may say "filemark" (2026-12-29:
+            # damaged blocks with nibble 4 became tapemarks inside SAVSYS 1994 A01)
+            b.filemark = bool(fm_like) or (b.btype == F.CN_TD_ECC_FILEMARK and b.crc_ok)
             if fm_like:
                 b.notes.append("filemark-pattern")
 

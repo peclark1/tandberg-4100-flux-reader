@@ -192,6 +192,9 @@ def load_blocks(P, passes=None, with_reverse=False, also=(), log=print, progress
         blocks += bl
         used.append(pid)
 
+    for b in blocks:                 # decodes cached before 2026-12-29: a damaged block's nibble said "filemark"
+        if b.filemark and not b.crc_ok and "filemark-pattern" not in (b.notes or []):
+            b.filemark = False
     return blocks, used, cart, fmt
 
 
