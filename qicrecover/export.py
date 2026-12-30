@@ -113,6 +113,22 @@ def apply_repairs(P, blocks, fmt, log=print):
     return out
 
 
+_found = {}
+
+
+def find_capture(P, cap):
+    """A capture whose recorded path no longer exists (the project folder was renamed or moved): the file of
+    the same name inside the project folder."""
+    if P not in _found:
+        _found[P] = {}
+        for root, _, names in os.walk(P):
+            if os.sep + "export" in root[len(P):]:
+                continue
+            for n in names:
+                _found[P].setdefault(n, os.path.join(root, n))
+    return _found[P].get(os.path.basename(cap))
+
+
 def load_blocks(P, passes=None, with_reverse=False, also=(), log=print, progress=None):
     """Every decoded block of the project's captures (and of `also` projects of the same cartridge), cleaned of
     wild block numbers. Decodes are cached in each project's export/cache. Returns (blocks, used, cart, fmt)."""
@@ -123,7 +139,7 @@ def load_blocks(P, passes=None, with_reverse=False, also=(), log=print, progress
     cache = os.path.join(out, "cache")
     os.makedirs(cache, exist_ok=True)
     db = sqlite3.connect(os.path.join(P, "blocks.sqlite"))
-    rows = [(pid, kind, track, direction, cap, cache, "")
+    rows = [(pid, kind, track, direction, cap, cache, "", P)
             for pid, kind, track, direction, cap in
             db.execute("select id, kind, track, direction, capture from passes order by id")]
     for Q in also:
@@ -131,15 +147,17 @@ def load_blocks(P, passes=None, with_reverse=False, also=(), log=print, progress
         os.makedirs(qc, exist_ok=True)
         qdb = sqlite3.connect(os.path.join(Q, "blocks.sqlite"))
         tag = os.path.basename(os.path.normpath(Q))
-        rows += [(pid, kind, track, direction, cap, qc, tag) for pid, kind, track, direction, cap in
+        rows += [(pid, kind, track, direction, cap, qc, tag, Q) for pid, kind, track, direction, cap in
                  qdb.execute("select id, kind, track, direction, capture from passes order by id")]
     want = set(passes) if passes else None
     blocks, used = [], []
-    for pid, kind, track, direction, cap, cdir, tag in rows:
+    for pid, kind, track, direction, cap, cdir, tag, home in rows:
         if want is not None and (tag or pid not in want):
             continue
         if tag:
             pid = f"{tag}:{pid}"
+        if cap and not os.path.exists(cap):
+            cap = find_capture(home, cap)
         if not cap or not os.path.exists(cap):
             log(f"pass {pid}: no capture file - skipped")
             continue
