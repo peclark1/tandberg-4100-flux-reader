@@ -533,18 +533,33 @@ many reads of that block number there were, how many were CRC-good and how many 
 the blocks rebuilt rather than read cleanly, and every tapemark with its evidence (reads that saw a filemark, of
 them CRC-good, all reads) and the files either side, so a doubtful tapemark inside a file can be checked.
 
-**Record size - correction (2026-12-29, evening).** Records are back to 512 bytes by default. The
-variable-length logical records the AS/400 wrote are NOT recoverable from the labels: the EOF1 count is the
-number of logical records (QFILEIML: 113 records of differing lengths, the first four 512, 512, 1,024 and 24,576
-bytes; the 80-byte labels are records too). A Tandberg drive writing variable blocks in QIC-120/150 format adds
-a **control block for every logical record**, recording its length (TDC 4000 SCSI-2 spec, MODE SELECT block size
-000000h; a record of up to 512 bytes takes two physical blocks). On SAVSYS volume 2 the export dropped exactly 309
-non-data blocks = its 309 logical records. Those control blocks have to be decoded to rebuild the records; until
-then `--record-size auto` (labelled block size) is only right for files whose records are all that size.
-`tools/dump_physical.py` writes every physical block, control blocks included, for that work;
+**Variable-length records (2026-12-29, evening).** The AS/400 wrote variable-length records, and a Tandberg
+drive writing variable blocks in QIC-120/150 format puts a **control block** (control nibble 1) in front of every
+logical record (TDC 4000 SCSI-2 spec, MODE SELECT block size 000000h). Decoded from SAVSYS 1994 volume 2:
+
+| Control block byte | Meaning |
+|---|---|
+| 0 | 01h (standard QIC-120 control blocks have the drive type here: 04h/09h/0Fh) |
+| 1-2 | record length, big-endian (80 for an IBM label, 24,576 for most AS/400 save records) |
+| 3-5 | record sequence number, big-endian, consecutive from 1 across the volume |
+
+The record follows in ceil(length / 512) normal data blocks; the rest of the last block is whatever was in the
+writing drive's buffer (the "432 extra bytes" after each label). Volume 2: 309 control blocks, 309 records,
+every one followed by exactly the right number of data blocks, sequence numbers 1..309 with no gaps, and every
+EOF1 count equal to the number of records in its file. Against the old SCSI capture (ChatGPT's tape2tap-sg, TDC
+4100): 306 of its 309 good-status records are byte-identical to ours; the other 3 were short reads (21,504,
+3,584 and 22,528 bytes) of records we have whole, two of them from CRC-good blocks.
+
+`--record-size auto` (the default, also in the app) rebuilds these records whenever the tape has such control
+blocks, and writes 512-byte records otherwise. Where a control block is unreadable the export says so in the
+report ("record boundaries not taken from a readable control block"): if the gap up to the next good control
+block holds exactly the missing records at the file's usual record size (the sequence numbers say how many are
+missing) they are rebuilt at that size and flagged bad; otherwise the blocks are written as 512-byte records,
+flagged bad - which is what the drive itself does with a bad control block. `--record-size N` gives fixed N-byte
+records. `tools/dump_physical.py` writes every physical block (control blocks included) to one file;
 `tools/block_audit.py` lists them.
 
 **Label check.** The report compares every labelled file's data length with its trailer (block count x block
 length) and flags a difference, or more than one tape file between a header and its trailer (an extra
-tapemark inside the data). Since the count is of variable-length records, a difference is expected for
-files whose records are not all the HDR2 size.
+tapemark inside the data). With variable-length records it compares the number of records with the trailer's
+count, which is a count of records.

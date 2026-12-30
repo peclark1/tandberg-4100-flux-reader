@@ -400,3 +400,107 @@ def logical_150(by_addr: Dict[int, object], fixed_record: int, log=print) -> Lis
     fs.flush()
     items.append(Item("eod"))
     return items
+
+
+# --- Tandberg variable-length records on QIC-120/150 (decoded 2026-12-29 from SAVSYS 1994 volume 2) ---------
+# A drive writing variable blocks in QIC-120/150 format puts a control block (control nibble 1) before every
+# logical record: data byte 0 = 01h, bytes 1-2 = record length (big-endian, 1..32768), bytes 3-5 = record
+# sequence number (big-endian, consecutive from 1). The record follows in ceil(length / 512) normal data
+# blocks, the last one padded with whatever was in the buffer. Standard QIC-120 control blocks (byte 0 = drive
+# type 04h/09h/0Fh, byte 1 = type) are something else and carry no user data.
+VAR_CTL_ID = 0x01
+
+
+def var_control(b):
+    """(length, sequence) if b is a CRC-good Tandberg variable-record control block, else None."""
+    if b is None or not b.crc_ok or b.filemark or b.btype != F.CN_CONTROL or len(b.data) < 6:
+        return None
+    if b.data[0] != VAR_CTL_ID:
+        return None
+    n = (b.data[1] << 8) | b.data[2]
+    if not 1 <= n <= 32768:
+        return None
+    return n, int.from_bytes(bytes(b.data[3:6]), "big")
+
+
+def has_var_records(by_addr) -> bool:
+    return sum(1 for b in by_addr.values() if var_control(b)) >= 2
+
+
+def logical_var(by_addr: Dict[int, object], log=print, guess_size=None):
+    """Rebuild the host's logical records from the control blocks. Returns (items, decisions): decisions is a
+    list of dicts, one per place where the records could not be taken straight from a CRC-good control block
+    (a damaged or missing control block), saying what was done. guess_size(addr) may give the record size to
+    assume there (e.g. the file's HDR2 block length) when the gap fits it exactly."""
+    items: List[Item] = []
+    decisions = []
+    if not by_addr:
+        return items, decisions
+    lo, hi = min(by_addr), max(by_addr)
+    a, last_seq = lo, None
+
+    def plain(b):          # a block that can only be user data (or unknown)
+        return b is None or not b.crc_ok or (b.btype == F.CN_NORMAL and not b.filemark)
+
+    while a <= hi:
+        b = by_addr.get(a)
+        if b is not None and b.filemark:
+            items.append(Item("tapemark", addrs=[a]))
+            a += 1
+            continue
+        vc = var_control(b)
+        if vc:
+            n, seq = vc
+            k = -(-n // 512)
+            blocks = [by_addr.get(a + 1 + i) for i in range(k)]
+            if any(x is not None and x.crc_ok and not plain(x) for x in blocks):
+                decisions.append({"at": a, "what": "control block's record runs into a non-data block",
+                                  "length": n, "seq": seq})
+                k = next(i for i, x in enumerate(blocks) if x is not None and x.crc_ok and not plain(x))
+                blocks = blocks[:k]
+            data = b"".join(bytes(x.data) if x is not None else bytes(512) for x in blocks)[:n]
+            bad = any(x is None or not x.crc_ok for x in blocks)
+            items.append(Item("record", data, bad, addrs=[a] + [a + 1 + i for i in range(k)]))
+            if last_seq is not None and seq != last_seq + 1:
+                decisions.append({"at": a, "what": f"record sequence jumps from {last_seq} to {seq}",
+                                  "seq": seq})
+            last_seq = seq
+            a += 1 + k
+            continue
+        if b is not None and b.crc_ok and b.btype != F.CN_NORMAL:
+            a += 1                                      # other control / filler / map block: no user data
+            continue
+        # data with no good control block in front of it: a damaged or missing control block. Collect the
+        # run up to the next good control block or filemark.
+        run = []
+        while a <= hi and plain(by_addr.get(a)) and not (by_addr.get(a) is not None and by_addr[a].filemark):
+            run.append(a)
+            a += 1
+        nxt = by_addr.get(a)
+        nvc = var_control(nxt)
+        missing = (nvc[1] - last_seq - 1) if (nvc and last_seq is not None) else None
+        size = guess_size(run[0]) if guess_size else None
+        if missing and size and len(run) == missing * (1 + (-(-size // 512))):
+            k = -(-size // 512)
+            for r in range(missing):
+                blk = run[r * (1 + k) + 1:(r + 1) * (1 + k)]
+                data = b"".join(bytes(by_addr[x].data) if by_addr.get(x) is not None else bytes(512)
+                                for x in blk)[:size]
+                bad = any(by_addr.get(x) is None or not by_addr[x].crc_ok for x in blk)
+                items.append(Item("record", data, True, addrs=[run[r * (1 + k)]] + blk))
+            decisions.append({"at": run[0], "what": f"{missing} control block(s) unreadable; {len(run)} blocks fit "
+                              f"{missing} record(s) of the file's block size {size} exactly - rebuilt as such, "
+                              "flagged bad", "blocks": [run[0], run[-1]], "seq": [last_seq + 1, nvc[1] - 1]})
+        else:
+            for x in run:
+                blk = by_addr.get(x)
+                items.append(Item("record", bytes(blk.data) if blk is not None else bytes(512), True, addrs=[x]))
+            decisions.append({"at": run[0], "what": f"{len(run)} block(s) with no readable control block; record "
+                              "boundaries unknown - written as 512-byte records, flagged bad (the drive does the "
+                              "same: it reads them as fixed blocks)", "blocks": [run[0], run[-1]],
+                              "missing_records": missing})
+        last_seq = nvc[1] - 1 if nvc else None          # the gap has been reported once
+    items.append(Item("eod"))
+    for d in decisions:
+        log(f"records: block {d['at']}: {d['what']}")
+    return items, decisions

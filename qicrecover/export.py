@@ -8,7 +8,8 @@ import sqlite3
 import numpy as np
 
 from qicflux import formats as F
-from qicflux.assemble import Item, infer_bad_addresses, merge, logical_150
+from qicflux.assemble import Item, has_var_records, infer_bad_addresses, logical_150, logical_var, merge, \
+    var_control
 from qicflux.fluxio import open_flux
 from qicflux.pipeline import decode_capture
 from qicflux.simh import write_tap
@@ -280,7 +281,7 @@ def regroup(items, sections, size_of):
     return out
 
 
-def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=print, also=None,
+def export_project(P, passes=None, with_reverse=False, record_size="auto", log_fn=print, also=None,
                    auto_combine=True, auto_repair=True, progress=None):
     """Decode the project's captures, merge, and write export/tape.tap, export/fileNNN.bin and
     export/report.txt. Returns a dict with the paths and counts. `also`: other project folders made from the
@@ -355,29 +356,50 @@ def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=p
     lo, hi = min(by), max(by)
     bad = [x for x in range(lo, hi + 1) if x not in by or not (by[x].crc_ok or by[x].filemark)]
     log(f"merged: tape blocks {lo}..{hi}, {len(by)} present, {len(bad)} bad or missing")
-    items = logical_150(by, 512 if record_size == "auto" else int(record_size), log=lambda *x: None)
-    sections, _ = label_sections(items)
+    decisions, var = [], record_size == "auto" and has_var_records(by)
+    if var:
+        # the host wrote variable-length records: rebuild them from the drive's control blocks
+        lens = {}                       # most common record length in each stretch between filemarks
+        cur_f, seg = [], []
+        for x in range(lo, hi + 2):
+            b = by.get(x)
+            if x > hi or (b is not None and b.filemark):
+                common = collections.Counter(vc[0] for vc in cur_f).most_common(1)
+                for y in seg:
+                    lens[y] = common[0][0] if common else None
+                cur_f, seg = [], []
+                continue
+            seg.append(x)
+            vc = var_control(b)
+            if vc:
+                cur_f.append(vc)
+        items, decisions = logical_var(by, log=lambda *x: None, guess_size=lambda x: lens.get(x))
+        nrec = sum(1 for it in items if it.kind == "record")
+        log(f"records: variable length, rebuilt from {sum(1 for b in by.values() if var_control(b)):,} control "
+            f"blocks: {nrec:,} records, {sum(1 for it in items if it.kind == 'record' and it.bad):,} flagged bad, "
+            f"{len(decisions)} place(s) where a control block could not be used (listed below)")
+    else:
+        items = logical_150(by, 512 if record_size == "auto" else int(record_size), log=lambda *x: None)
+    sections, files_ = label_sections(items)
     checks = []
     for sec in sections:
-        exp = sec["count"] * sec["block"] if sec["count"] is not None and sec["block"] else None
-        ok = exp is not None and exp == sec["bytes"]
-        note = ("matches (if every record is that size)" if ok else
-                f"DIFFERS by {sec['bytes'] - exp:+,} bytes" if exp is not None else "no block length/count in labels")
+        nrec = sum(len(files_[i]) for i in sec["data"])
+        if var:
+            ok = sec["count"] == nrec
+            note = (f"{nrec:,} records - matches" if ok else f"{nrec:,} records - DIFFERS by {nrec - sec['count']:+,}"
+                    if sec["count"] is not None else "no count in the trailer")
+        else:
+            exp = sec["count"] * sec["block"] if sec["count"] is not None and sec["block"] else None
+            note = (f"{sec['bytes']:,} bytes, {nrec:,} records of 512" + (
+                f"; at {sec['block']} bytes per record that would be {exp:,} bytes" if exp else ""))
         extra = (f"; {len(sec['data'])} tape files between its header and trailer (expected 1): extra tapemark(s) "
                  "inside the data" if len(sec["data"]) > 1 else "")
-        checks.append(f"  file {sec['seq']} {sec['name']}: {sec['bytes']:,} bytes; trailer "
-                      f"{'EOV1' if sec['eov'] else 'EOF1'} {sec['count']} blocks x {sec['block']} = "
-                      f"{exp if exp is None else format(exp, ',')} - {note}{extra}")
+        checks.append(f"  file {sec['seq']} {sec['name']}: trailer {'EOV1' if sec['eov'] else 'EOF1'} count "
+                      f"{sec['count']}; data {sec['bytes']:,} bytes; {note}{extra}")
     if checks:
-        log("label check (data length against the trailer's block count):")
+        log("label check (records in each data file against the count in its trailer):")
         for c in checks:
             log(c)
-    if record_size == "auto":
-        sizes = {sec["block"] for sec in sections if sec["block"]}
-        if sizes:
-            items = regroup(items, sections, lambda sec: sec["block"])
-            log(f"records: data files written in their labelled block size ({', '.join(map(str, sorted(sizes)))} "
-                "bytes), labels as 512-byte blocks; a record holding any bad 512-byte block is flagged bad")
     tap = os.path.join(out, "tape.tap")
     st = write_tap(tap, items, mark_bad=True)
     log(f"wrote {tap}: {st}")
@@ -434,6 +456,9 @@ def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=p
             return "missing (zero-filled, flagged bad in the .tap)"
         if b.filemark:
             return "tapemark"
+        vc = var_control(b)
+        if vc:
+            return f"control block: record {vc[1]}, {vc[0]} bytes"
         if not b.crc_ok:
             return "bad (best damaged read, flagged bad in the .tap)"
         return {"flux": "read", "dpll-retry": "read (tracking-PLL retry)", "multipass": "combined from damaged reads",
@@ -449,6 +474,11 @@ def export_project(P, passes=None, with_reverse=False, record_size=512, log_fn=p
 
     with open(os.path.join(out, "report.txt"), "w") as f:
         f.write("\n".join(log_lines) + "\n\n")
+        if var:
+            f.write(f"record boundaries not taken from a readable control block ({len(decisions)}):\n")
+            for d in decisions:
+                f.write(f"  block {d['at']} ({file_of(d['at'])}): {d['what']}\n")
+            f.write("\n")
         f.write(f"blocks rebuilt rather than read cleanly ({len(rebuilt)}):\n")
         for x in rebuilt:
             f.write(f"  {x}  ({where(x)}, {file_of(x)}) - {status(x)}\n")

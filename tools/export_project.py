@@ -10,7 +10,7 @@ records and filemarks - is written out:
     PROJECT/export/fileNNN.bin      the data of each tape file (between filemarks), for quick inspection
     PROJECT/export/report.txt       what was used, and every block that is still bad or missing
 
-    python3 tools/export_project.py PROJECT [--passes 1,5,6] [--with-reverse] [--record-size 512|auto|N]
+    python3 tools/export_project.py PROJECT [--passes 1,5,6] [--with-reverse] [--record-size auto|N]
                                     [--also OTHER_PROJECT_OF_THE_SAME_CARTRIDGE ...] [--no-combine]
 
 Other projects of the same cartridge in the same folder are found by themselves (their first 16 blocks match)
@@ -34,10 +34,10 @@ def main():
     ap.add_argument("--passes", help="comma-separated pass ids to use (default: all with a capture)")
     ap.add_argument("--with-reverse", action="store_true",
                     help="also use passes that ran against the track's recording direction")
-    ap.add_argument("--record-size", default="512",
-                    help="bytes per .tap record (default 512, the physical block). 'auto': each labelled data file "
-                         "cut into its HDR2 block size - only right if every record of the file is that size; "
-                         "variable-length tapes need their control blocks decoded (docs/RECOVERY_APP.md)")
+    ap.add_argument("--record-size", default="auto",
+                    help="auto (default): the host's variable-length records rebuilt from the drive's control "
+                         "blocks when the tape has them, else 512-byte records; or a number N for fixed N-byte "
+                         "records")
     ap.add_argument("--also", action="append", default=None, metavar="PROJECT",
                     help="another project made from the SAME cartridge: its captures count as more reads "
                          "(default: every project in the same folder whose first blocks match is used)")
