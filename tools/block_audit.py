@@ -25,6 +25,10 @@ from qicrecover.export import LABEL_IDS, load_blocks  # noqa: E402
 CN = {v: k[3:] for k, v in vars(F).items() if k.startswith("CN_") and isinstance(v, int)}
 
 
+def cn(v):
+    return CN.get(v, f"nibble {v}")
+
+
 def ebc(d):
     return d.decode("cp037", "replace").replace("\n", " ")
 
@@ -32,7 +36,7 @@ def ebc(d):
 def kind(b):
     if b is None:
         return "MISSING"
-    t = CN.get(b.btype, f"cn{b.btype}")
+    t = cn(b.btype)
     if b.filemark:
         t += "+FILEMARK"
     return t + ("" if b.crc_ok else " (CRC bad)")
@@ -59,7 +63,7 @@ def main():
     lo, hi = min(by), max(by)
     print(f"{a.project}: {len(used)} passes, tape blocks {lo}..{hi}, {len(blocks):,} reads")
 
-    good = collections.Counter(CN.get(b.btype, b.btype) + ("+FM" if b.filemark else "")
+    good = collections.Counter(cn(b.btype) + ("+FM" if b.filemark else "")
                                for b in by.values() if b.crc_ok)
     print("\ncontrol nibble of every block with a CRC-good read:")
     for k, n in good.most_common():
@@ -78,7 +82,7 @@ def main():
     votes = collections.Counter()
     odd = []
     for x in bad:
-        v = collections.Counter(CN.get(r.btype, r.btype) for r in reads.get(x, []))
+        v = collections.Counter(cn(r.btype) for r in reads.get(x, []))
         top = v.most_common(1)[0][0] if v else "MISSING"
         votes[top] += 1
         if top not in ("NORMAL", "MISSING"):
