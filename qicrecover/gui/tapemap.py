@@ -335,7 +335,14 @@ class TapeMap(QWidget):
         if r and cur and ev.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier) and \
                 r["track"] == cur[0]["track"]:
             ids = [x["id"] for x in cur]
-            if r["id"] in ids:
+            if ev.modifiers() & Qt.ShiftModifier:
+                # Shift: everything damaged from the first region picked to this one (the pass reads it anyway)
+                lo, hi = min(cur[0]["start"], r["start"]), max(cur[-1]["end"], r["end"])
+                ids = [x["id"] for x in sorted(self.data["regions"], key=lambda x: x["start"])
+                       if x["track"] == r["track"] and x["start"] >= lo and x["end"] <= hi and x["unrecovered"] > 0]
+                if r["id"] not in ids:
+                    ids.append(r["id"])
+            elif r["id"] in ids:
                 ids.remove(r["id"])
             else:
                 ids.append(r["id"])

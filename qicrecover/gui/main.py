@@ -89,8 +89,9 @@ def fmt_eta(seconds):
 MOTION_CMDS = {"survey", "run_plan", "retry", "manual_reread", "manual_track", "manual_span", "measure_alignment",
                "first_look"}
 MANUAL_GUIDE = ("<p>Choose what to read next on the map:</p><ul style='margin-left:-20px'><li>click a damaged "
-                "region (red) to re-read it,</li><li>Ctrl- or Shift-click more regions on the same track to read "
-                "them together in one pass,</li><li>or click a track number to read the whole track.</li></ul>"
+                "region (red) to re-read it,</li><li>Shift-click another region on the same track to take every "
+                "damaged region from the first to that one, and read them in one pass (Ctrl-click adds or removes "
+                "one region),</li><li>or click a track number to read the whole track.</li></ul>"
                 "<p>The card shows what the read will cost the tape before you start, and what it recovered "
                 "after. <b>Timing quality</b> above the map shows where the tape reads weakest.</p>"
                 f"<p style='color:{T.MUTED}'>Every read uses the same gentle motion and safety rules as the plan. "

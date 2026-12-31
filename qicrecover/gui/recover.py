@@ -236,8 +236,8 @@ class RecoveryCard(Card):
             self.info.setText(f"Blocks {tr['first']:,}–{tr['last']:,} · <b style='color:{T.BAD_FG}'>{tr['bad']:,}"
                               f"</b> blocks still bad<br><span style='color:{T.MUTED}'>One pass from a run-up "
                               "before the first to past the last, in the track's own direction. Counts as one "
-                              "attempt for every damaged region in between. Ctrl- or Shift-click regions on the "
-                              "same track to add or remove them.</span>")
+                              "attempt for every damaged region in between. Shift-click a region on the same "
+                              "track to extend the range to it; Ctrl-click adds or removes one region.</span>")
             self.read_hdr.setText("Read them together")
         elif tr is not None:
             self.eyebrow.setText("MANUAL · WHOLE TRACK")
