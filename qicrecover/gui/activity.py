@@ -112,6 +112,7 @@ class ActivityPanel(Card):
         self.filler.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
         self.lay.addWidget(self.filler, 1)
         self.n_ok = self.n_fail = 0
+        self.n_reads = 0
         self.phase = None
         self.run_phase = "idle"
         self.set_phase("idle")
@@ -230,6 +231,22 @@ class ActivityPanel(Card):
             li.setSizeHint(w.sizeHint())
             self.feed.insertItem(0, li)
             self.feed.setItemWidget(li, w)
+        if blocks:
+            # one header per re-read, above its blocks (newest first): what was read, when, and how it went
+            import time as _t
+            self.n_reads += 1
+            what = self.headline.text() or "Re-read"
+            col = T.OK_FG if fail_n == 0 else (T.SELECT if ok_n else T.BAD_FG)
+            h = label(f"<b style='color:{T.TEXT}'>#{self.n_reads}</b>&nbsp; {html.escape(what)} "
+                      f"<span style='color:{T.MUTED}'>· {_t.strftime('%H:%M')}</span><br>"
+                      f"<span style='color:{col};font-weight:600'>{ok_n:,} of {ok_n + fail_n:,} recovered</span>",
+                      rich=True)
+            h.setStyleSheet(f"background:transparent;border-top:1px solid {T.TRACK};padding:8px 2px 4px 2px;"
+                            "font-size:13px")
+            li = QListWidgetItem()
+            li.setSizeHint(h.sizeHint())
+            self.feed.insertItem(0, li)
+            self.feed.setItemWidget(li, h)
         while self.feed.count() > self.FEED_MAX:
             self.feed.takeItem(self.feed.count() - 1)
         self.feed.setUpdatesEnabled(True)

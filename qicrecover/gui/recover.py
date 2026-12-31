@@ -3,6 +3,7 @@ good tape before a region, re-read it with a chosen head offset and number of pa
 tape before starting and what it did after. Reads are always in the track's own direction: neither drive reads a
 track against the direction it was written in (2026-12-28, SLR5: 0 blocks)."""
 from __future__ import annotations
+import html
 
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
@@ -145,6 +146,15 @@ class RecoveryCard(Card):
         self.result = label("", "body", wrap=True, rich=True)
         self.result.hide()
         bl.addWidget(self.result)
+        self.hist_title = label("MANUAL READS THIS SESSION · NEWEST FIRST", "eyebrow")
+        self.hist = label("", "body", wrap=True, rich=True)
+        self.hist_title.hide()
+        self.hist.hide()
+        bl.addSpacing(4)
+        bl.addWidget(self.hist_title)
+        bl.addWidget(self.hist)
+        self.history = []
+        self.pending_what = ""
         self.lay.addWidget(self.body)
 
     # ---- state
@@ -319,6 +329,20 @@ class RecoveryCard(Card):
     def show_result(self, res):
         self.last = res
         self.show_last()
+        import time as _t
+        n = res.get("passes", 0)
+        rec, still = res.get("recovered", 0), res.get("still_bad", 0)
+        q = res.get("quality") or {}
+        qtxt = (f" · quality {q['now']:.0f} (was {q['before']:.0f})" if q.get("now") is not None else "")
+        col = T.OK_FG if not still else (T.SELECT if rec else T.BAD_FG)
+        line = (f"<span style='color:{T.MUTED}'>{_t.strftime('%H:%M')}</span>&nbsp; {html.escape(self.pending_what)}"
+                f" · " + (f"<span style='color:{col}'>{rec:,} recovered, {still:,} still bad</span>{qtxt}" if n else
+                          f"<span style='color:{T.MUTED}'>did not run</span>"))
+        self.history.insert(0, line)
+        del self.history[12:]
+        self.hist.setText("<br>".join(self.history))
+        self.hist_title.show()
+        self.hist.show()
 
     def show_last(self):
         res = self.last
@@ -394,6 +418,12 @@ class RecoveryCard(Card):
         if r is None and tr is None:
             return
         n = self.passes.value()
+        off = self.offset.currentData() or 0
+        offt = f", offset {off:+d}" if off else ""
+        self.pending_what = (f"{tr['regions']} region{'s' if tr['regions'] != 1 else ''} on track {tr['track']}"
+                             if tr is not None and "span" in tr else
+                             f"track {tr['track']} (whole)" if tr is not None else
+                             f"region {r['id']}, track {r['track']}") + f" × {n}{offt}"
         from PySide6.QtWidgets import QMessageBox
         if tr is not None:
             over = n > tr["budget_left"]

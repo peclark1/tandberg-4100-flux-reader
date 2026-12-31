@@ -182,7 +182,9 @@ def drive_screenshot(w, prefix):
         w.show_span(w.map.picked())
         QTimer.singleShot(900, lambda: (shot("sp_1_picked"), w.recovery.do_reread(),
                                         when(idle, lambda: QTimer.singleShot(900, lambda: (
-                                            shot("sp_2_result"), QApplication.instance().quit())))))
+                                            shot("sp_2_result"), w.recovery.do_reread(),
+                                            when(idle, lambda: QTimer.singleShot(900, lambda: (
+                                                shot("sp_3_second"), QApplication.instance().quit()))))))))
 
     # ---- manual mode and "new plan from here": SHOT_SCENARIO=replan
     def rp_setup():
