@@ -1707,8 +1707,17 @@ class Engine:
                 self.last_direction = direction
                 self._motion("stop", pass_id=pid, pos=p1, why=ended)
                 self.emit({"event": "head", "track": track, "pos": p1, "direction": None, "pass": pid})
-            self.emit({"event": "detail", "text": "Tape stopped - decoding the capture..."})
-            rds = self._decode(cap)
+            against = direction != self.cart.direction(track) and \
+                not self.b.capabilities().get("read_against_direction", True)
+            if against:
+                # the drive cannot read a track against the direction it was written in (0 blocks in every test):
+                # the capture is kept - the tape never moves without one - but decoding it would only take time
+                rds = []
+                self.emit({"event": "detail", "text": "Tape stopped - against the recording direction, capture kept "
+                                                      "but not decoded"})
+            else:
+                self.emit({"event": "detail", "text": "Tape stopped - decoding the capture..."})
+                rds = self._decode(cap)
             for rd in rds:
                 self._merge(rd.track, rd.addr, rd.ok, rd.bad_bytes, rd.source)
             with self.db_lock:
@@ -1734,7 +1743,8 @@ class Engine:
             self.emit({"event": "pass", "pass_id": pid, "kind": kind, "track": track, "direction": direction,
                        "readings": len(rds), "ok": sum(r.ok for r in rds), "why": ended, "quality": q_med})
             self.log(f"pass {pid} ({kind}, track {track} {direction}" + (f", offset {offset:+d}" if offset else "")
-                     + f"): {len(rds)} blocks read, {sum(r.ok for r in rds)} good"
+                     + (f"): not decoded (against the recording direction)" if against else
+                        f"): {len(rds)} blocks read, {sum(r.ok for r in rds)} good")
                      + (f", median timing quality {q_med:.0f}" if q_med is not None else "") + f"; ended: {ended}")
             self.last_readings = rds
             note = getattr(self.b, "index_note", "")
