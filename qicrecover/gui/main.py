@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFormLayout, 
 
 from ..drive import offset_label
 from . import theme as T
-from .activity import ActivityPanel, ManualPanel
+from .activity import ActivityPanel, ManualPanel, NowBar
 from .recover import RecoveryCard
 from .conn import EngineConnection
 from .tapemap import TapeMap
@@ -188,6 +188,8 @@ class MainWindow(QMainWindow):
         cb.addWidget(self.cond_btn)
         self.cond_bar.hide()
         outer.addWidget(self.cond_bar)
+        self.now = NowBar()
+        outer.addWidget(self.now)
 
         # ---- body: map card | right column
         body = QHBoxLayout()
@@ -573,7 +575,10 @@ class MainWindow(QMainWindow):
             self.reread_btn.setToolTip("Manual mode: choose the next read on the map, or untick Manual")
         self.manual_note.setText("Click a damaged region or a track number on the map." if manual else "")
         self.manual_note.setVisible(manual)
-        self.look_box.setVisible(not s.get("tracks_done"))
+        self.now.setVisible(self.busy)
+        # first look: only before the survey has started (and while its result is fresh)
+        self.look_box.setVisible(not s.get("tracks_done") and not (self.busy and self.running in ("survey", "retry"))
+                                 and s.get("interrupted") != "survey")
         self.look_btn.setEnabled(not self.busy and bool(s.get("has_cartridge")))
         fl = s.get("first_look")
         if fl and not self.look_lbl.text():
@@ -1002,16 +1007,20 @@ class MainWindow(QMainWindow):
             self.log(ev["msg"], ev.get("level", "info"))
         elif e == "activity":
             self.activity.on_activity(ev)
+            self.now.on_activity(ev)
             self.update_progress(ev)
         elif e == "head":
             self.map.set_head(ev["track"], ev["pos"], ev.get("direction"))
             self.activity.on_head(ev)
+            self.now.on_head(ev, ((self.map.data or {}).get("cartridge") or {}).get("track_length"))
             self.manual.set_position(ev["pos"])
             self.set_moving(ev.get("direction") is not None)
         elif e == "detail":
             self.activity.on_detail(ev["text"])
+            self.now.on_detail(ev["text"])
         elif e == "rest":
             self.activity.on_rest(ev)
+            self.now.on_rest(ev)
         elif e == "results":
             self.activity.on_results(ev["items"], ev.get("counts"))
         elif e == "alignment_point":

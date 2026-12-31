@@ -323,3 +323,86 @@ class ManualPanel(QWidget):
             self.msg.setText(f"The {what} was interrupted. Press <b>Retry</b> to continue.")
         else:
             self.msg.setText("For taking up slack or nudging the tape. The flux capture runs during every jog.")
+
+
+class NowBar(QWidget):
+    """One line across the top while the engine works: what it is doing, and how far it has got (decode
+    percentage, or the head's way along the track), so it is always in view however long the side bar is."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("nowbar")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setStyleSheet(f"QWidget#nowbar{{background:{T.RAISED};border-bottom:1px solid {T.TRACK}}}")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(20, 8, 20, 8)
+        row.setSpacing(12)
+        self.badge = Badge()
+        self.badge.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        row.addWidget(self.badge, 0, Qt.AlignVCenter)
+        self.headline = label("", rich=True)
+        self.headline.setStyleSheet(f"color:{T.TEXT};font-size:14px;font-weight:600")
+        row.addWidget(self.headline, 0)
+        self.detail = label("", rich=True)
+        self.detail.setStyleSheet(f"color:{T.BODY};font-size:13px")
+        self.detail.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        row.addWidget(self.detail, 1)
+        self.pct = label("")
+        self.pct.setStyleSheet(f"color:{T.TEXT};font-size:15px;font-weight:700")
+        row.addWidget(self.pct, 0, Qt.AlignVCenter)
+        self.bar = QProgressBar()
+        self.bar.setTextVisible(False)
+        self.bar.setRange(0, 1000)
+        self.bar.setFixedWidth(260)
+        row.addWidget(self.bar, 0, Qt.AlignVCenter)
+        self.run_phase = "idle"
+        self.hide()
+
+    def _progress(self, frac, text=None):
+        if frac is None:
+            self.bar.hide()
+            self.pct.setText("")
+            return
+        frac = max(0.0, min(1.0, frac))
+        self.bar.setObjectName("")
+        self.bar.setStyle(self.bar.style())
+        self.bar.setValue(int(frac * 1000))
+        self.bar.show()
+        self.pct.setText(text if text is not None else f"{frac * 100:.0f} %")
+
+    def on_activity(self, ev):
+        self.run_phase = ev["phase"]
+        self.badge.set_phase(ev["phase"])
+        self.headline.setText(html.escape(ev.get("headline", "")))
+        self.detail.setText(html.escape(ev.get("sub", "")))
+        done, total = ev.get("done"), ev.get("total")
+        self._progress(None)
+        if done is not None and total:
+            self.pct.setText(f"{done} of {total}")
+
+    def on_head(self, ev, track_length=None):
+        if ev.get("direction") is None:
+            return
+        self.badge.set_phase("position" if ev.get("phase") == "position" else self.run_phase)
+        if ev.get("detail"):
+            self.detail.setText(html.escape(ev["detail"]))
+        if track_length:
+            f = (ev["pos"] + 120) / (track_length + 120)
+            self._progress(f if ev["direction"] == "forward" else 1 - f, f"{max(0, min(1, f)) * 100:.0f} % along")
+
+    def on_detail(self, text):
+        import re
+        self.badge.set_phase("decode")
+        self.detail.setText(html.escape(text))
+        m = re.search(r"(\d+)\s*%", text)
+        self._progress(int(m.group(1)) / 100 if m else None)
+
+    def on_rest(self, ev):
+        left = ev.get("seconds_left", 0)
+        if left > 0:
+            self.badge.set_phase("rest")
+            self.detail.setText(f"Resting · {html.escape(ev.get('why', ''))}")
+            of = ev.get("of", left) or left
+            self._progress(1 - left / of, f"{left:.0f} s")
+        else:
+            self.badge.set_phase(self.run_phase)

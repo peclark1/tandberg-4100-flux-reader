@@ -167,6 +167,21 @@ def drive_screenshot(w, prefix):
         w.recovery.do_reread()
         when(idle, lambda: QTimer.singleShot(900, lambda: (shot("man_4_reread"), QApplication.instance().quit())))
 
+    # ---- the "now" bar during a survey: SHOT_SCENARIO=now
+    def now_setup():
+        w.wp_check.setChecked(True)
+        w.do_setup()
+        when(idle, lambda: QTimer.singleShot(300, now_survey))
+
+    def now_survey():
+        w.on_next()
+        w.run_action("survey")
+        QTimer.singleShot(2500, lambda: (shot("now_1_moving"), QTimer.singleShot(1, now_wait)))
+
+    def now_wait():
+        when(lambda: "decod" in w.now.detail.text() or not w.busy,
+             lambda: (shot("now_2_decoding"), QApplication.instance().quit()))
+
     # ---- condition monitor, quality layer, first look and manual mode: SHOT_SCENARIO=monitor
     #      (use --sim-head-fouling N so the head fouls part-way through)
     def mon_setup():
@@ -227,5 +242,5 @@ def drive_screenshot(w, prefix):
         QTimer.singleShot(800, lambda: (shot("mon_6_manual_region"), QApplication.instance().quit()))
 
     scen = os.environ.get("SHOT_SCENARIO")
-    start = {"slip": slip_setup, "manual": man_setup, "monitor": mon_setup}.get(scen, step_setup)
+    start = {"slip": slip_setup, "manual": man_setup, "monitor": mon_setup, "now": now_setup}.get(scen, step_setup)
     when(lambda: w.conn.is_connected() and w.summary, lambda: QTimer.singleShot(300, start))
