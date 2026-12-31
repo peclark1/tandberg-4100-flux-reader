@@ -180,3 +180,18 @@ def test_manual_span_reads_regions_together():
     other = next(r for r in e.regions if r.track != t)
     with pytest.raises(Interlock):
         e.manual_span([regs[0].id, other.id])
+
+
+def test_no_separate_approach_when_the_head_is_already_on_the_way():
+    """2026-12-31: head before the region in the direction of the read - one pass, no stop before the region."""
+    d, e = make()
+    e.setup(True)
+    e.survey([0, 1])
+    r = max((x for x in e.regions if x.track == 0 and e._unrecovered(x)), key=lambda x: x.start)
+    d.pos = 0.0                                  # park near BOT: track 0 is read forward, the region is ahead
+    n0 = e.db.execute("select count(*) from passes").fetchone()[0]
+    e.last_pos = 0.0
+    assert e.estimate_read(region=r.id)["starts"] == 1
+    e.manual_reread(r.id, passes=1)
+    kinds = [k for (k,) in e.db.execute("select kind from passes order by id")][n0:]
+    assert kinds == ["reread"], kinds

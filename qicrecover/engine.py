@@ -1283,7 +1283,8 @@ class Engine:
                                f"{sum(self._unrecovered(r) for r in live):,} bad blocks, one pass {d}, head " +
                                (f"offset {offset:+d}" if offset else "on track centre"), done=k + 1, total=passes)
                 here = self.b.position()
-                if abs(here - stage) > self.cart.counts_per_block * 4:
+                if abs(here - stage) > self.cart.counts_per_block * 4 and \
+                        not self._on_the_way(here, stage, d):
                     self.ctx = {"kind": "position", "region": span, "strip": [stage, finish]}
                     self._pass("position", t, FORWARD if stage > here else REVERSE, None, stage,
                                reason=f"approach {len(live)} regions on track {t}")
@@ -1345,9 +1346,10 @@ class Engine:
             stage, finish = (-120.0, float(L)) if d == FORWARD else (float(L - 100), -120.0)
             near = 2 * self.s.end_zone_counts
         for _ in range(passes):
-            if abs(here - stage) > near:
+            if abs(here - stage) > near and not (region is not None and self._on_the_way(here, stage, d)):
                 motions.append((here, stage))
-            motions.append((stage, finish))
+                here = stage
+            motions.append((here, finish))
             here = finish
         travel = sum(abs(b - a) for a, b in motions)
         secs, last = travel / COUNTS_PER_S, self.last_direction
@@ -1503,6 +1505,11 @@ class Engine:
         self._qmap = (key, data)
         return data
 
+    def _on_the_way(self, here, stage, direction):
+        """The head is before the run-up point in the direction of the read: no separate approach (stop, rest,
+        start again) is needed - the read just starts here and carries on through the region (2026-12-31)."""
+        return (direction == FORWARD and here < stage) or (direction == REVERSE and here > stage)
+
     def _reread(self, r: Region, direction, attempt=1, offset=0):
         """Approach from a run-up outside the region, pass through, carry on past it."""
         L = self.cart.track_length
@@ -1511,7 +1518,7 @@ class Engine:
         stage, finish = ((lo, hi + self.s.reread_margin_counts) if direction == FORWARD
                          else (hi, lo - self.s.reread_margin_counts))
         here = self.b.position()
-        if abs(here - stage) > self.cart.counts_per_block * 4:
+        if abs(here - stage) > self.cart.counts_per_block * 4 and not self._on_the_way(here, stage, direction):
             to_dir = FORWARD if stage > here else REVERSE
             self.ctx = {"kind": "position", "region": r, "strip": [stage, finish]}
             self._pass("position", r.track, to_dir, None, stage, reason=f"approach region {r.id}")
