@@ -130,6 +130,16 @@ class TapeMap(QWidget):
     def _row_y(self, track):
         return TOP + track * self._rows()[1]
 
+    def _region_x(self, r):
+        """Where a region is drawn: from its block numbers, like the blocks themselves (its start/end are
+        measured drive positions, which can sit apart from the nominal layout the map draws - 2026-12-31: a
+        region near EOT could not be clicked)."""
+        c = self.data["cartridge"]
+        if "first_addr" in r:
+            pa, pb = self._block_pos(r["track"], r["first_addr"]), self._block_pos(r["track"], r["last_addr"])
+            return tuple(sorted((self._x(pa), self._x(pb + c["counts_per_block"]))))
+        return self._x(r["start"]), self._x(r["end"])
+
     def _block_pos(self, track, addr):
         c = self.data["cartridge"]
         if track % 2 == 0:
@@ -221,7 +231,7 @@ class TapeMap(QWidget):
                 if r["id"] != self.selected and r["id"] not in self.extra:
                     continue
                 y = self._row_y(r["track"])
-                x0, x1 = self._x(r["start"]), self._x(r["end"])
+                x0, x1 = self._region_x(r)
                 rect = QRectF(x0 - 3, y - 3, max(7.0, x1 - x0 + 6), rh + 6)
                 p.setPen(QPen(QColor(T.SELECT), 2))
                 p.setBrush(Qt.NoBrush)
@@ -259,7 +269,7 @@ class TapeMap(QWidget):
         rh = self._rows()[0]
         for r in self.data["regions"]:
             y = self._row_y(r["track"])
-            x0, x1 = self._x(r["start"]), self._x(r["end"])
+            x0, x1 = self._region_x(r)
             if x0 - 5 <= pt.x() <= max(x1, x0 + 2) + 5 and y - 4 <= pt.y() <= y + rh + 4:
                 return r
         return None
