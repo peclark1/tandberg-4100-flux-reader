@@ -24,7 +24,7 @@ DROPPABLE = {"head", "detail"}   # superseded by the next one
 BACKLOG = 200                    # queued lines per client before droppable events are skipped
 
 ACTIONS = {"setup", "survey", "make_plan", "run_plan", "export", "jog", "retry", "measure_alignment",
-           "manual_reread", "manual_track", "first_look"}
+           "manual_reread", "manual_track", "manual_span", "first_look"}
 
 
 class Hub:

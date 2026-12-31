@@ -159,3 +159,24 @@ def test_pass_numbers_never_reused_after_a_gap():
     e2.survey([1])
     ids = [r[0] for r in e2.db.execute("select id from passes order by id")]
     assert len(ids) == len(set(ids)) and max(ids) > top + 2
+
+
+def test_manual_span_reads_regions_together():
+    d, e = make()
+    e.setup(True)
+    e.survey()
+    by = {}
+    for r in e.regions:
+        if e._unrecovered(r):
+            by.setdefault(r.track, []).append(r)
+    t, regs = max(by.items(), key=lambda kv: len(kv[1]))
+    pick = [regs[0].id, regs[-1].id]
+    est = e.estimate_read(regions=pick, passes=1)
+    assert est and est["starts"] >= 1
+    inside = [r for r in regs if r.start >= regs[0].start and r.end <= regs[-1].end]
+    before = [r.passes for r in inside]
+    res = e.manual_span(pick, passes=1)
+    assert res["passes"] == 1 and [r.passes for r in inside] == [p + 1 for p in before]
+    other = next(r for r in e.regions if r.track != t)
+    with pytest.raises(Interlock):
+        e.manual_span([regs[0].id, other.id])

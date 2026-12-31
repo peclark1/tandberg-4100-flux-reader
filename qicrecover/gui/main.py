@@ -86,9 +86,11 @@ def fmt_eta(seconds):
     return f"about {m / 60:.1f} h"
 
 
-MOTION_CMDS = {"survey", "run_plan", "retry", "manual_reread", "manual_track", "measure_alignment", "first_look"}
+MOTION_CMDS = {"survey", "run_plan", "retry", "manual_reread", "manual_track", "manual_span", "measure_alignment",
+               "first_look"}
 MANUAL_GUIDE = ("<p>Choose what to read next on the map:</p><ul style='margin-left:-20px'><li>click a damaged "
-                "region (red) to re-read it,</li><li>or click a track number to read the whole track.</li></ul>"
+                "region (red) to re-read it,</li><li>Ctrl- or Shift-click more regions on the same track to read "
+                "them together in one pass,</li><li>or click a track number to read the whole track.</li></ul>"
                 "<p>The card shows what the read will cost the tape before you start, and what it recovered "
                 "after. <b>Timing quality</b> above the map shows where the tape reads weakest.</p>"
                 f"<p style='color:{T.MUTED}'>Every read uses the same gentle motion and safety rules as the plan. "
@@ -131,6 +133,7 @@ class MainWindow(QMainWindow):
         self.reached_plan = False
         self.exported = False
         self.sel_track = None
+        self.sel_span = None
         self.asked_after_look = False
         self.moving = False
         self.setWindowTitle("QIC tape recovery" + (" - simulated drive" if sim else ""))
@@ -218,6 +221,7 @@ class MainWindow(QMainWindow):
         self.map.regionSelected.connect(self.show_region)
         self.map.regionCleared.connect(self.map_hint_hide)
         self.map.trackSelected.connect(self.show_track)
+        self.map.multiSelected.connect(self.show_span)
         self.map.hoverBlocks.connect(self.on_hover_blocks)
         mapcard.lay.addWidget(self.map, 1)
         lg = QHBoxLayout()
@@ -746,7 +750,7 @@ class MainWindow(QMainWindow):
             self.reread_lbl.setText(
                 (f"<span style='color:{T.OK_FG}'>✓</span> " if not res.get("plan_pending") else "Paused. ") +
                 f"{b.get('recovered', 0):,} blocks recovered; <b>{b.get('bad', 0):,}</b> still bad.")
-        elif ok and cmd in ("manual_reread", "manual_track"):
+        elif ok and cmd in ("manual_reread", "manual_track", "manual_span"):
             self.recovery.show_result(res)
         elif ok and cmd == "first_look":
             if res.get("read") is not None:
@@ -892,12 +896,13 @@ class MainWindow(QMainWindow):
     def map_hint_hide(self):
         self.region_bar.hide()
         self.sel_region = None
+        self.sel_span = None
         self.sel_track = None
         if self.recovery.isVisible():
             self.recovery.set_region(None)
 
     def show_region(self, r):
-        self.sel_region, self.sel_track = r, None
+        self.sel_region, self.sel_track, self.sel_span = r, None, None
         self.map.sel_track = None
         self.map_hint.setText(f"<span style='color:{T.SELECT}'>▢</span>&nbsp; <b>Region {r['id']}</b> · track "
                               f"{r['track']} · blocks {r['first_addr']:,}–{r['last_addr']:,} · "
@@ -911,6 +916,38 @@ class MainWindow(QMainWindow):
         elif self.in_manual() and not self.busy:
             self.open_recovery()
 
+    def span_info(self, regs):
+        live = [r for r in (self.map.data or {}).get("regions", []) if r["track"] == regs[0]["track"] and
+                r["start"] >= regs[0]["start"] and r["end"] <= regs[-1]["end"] and r["unrecovered"] > 0]
+        return {"track": regs[0]["track"], "span": [r["id"] for r in regs], "regions": len(live),
+                "bad": sum(r["unrecovered"] for r in live), "first": regs[0]["first_addr"],
+                "last": regs[-1]["last_addr"],
+                "budget_left": min((r["budget"] - r["passes"] for r in live), default=0)}
+
+    def show_span(self, regs):
+        """Several regions of one track picked with Ctrl/Shift-click: read them in one pass."""
+        self.sel_region, self.sel_track = None, None
+        if not regs:                          # every region of the group recovered
+            prev = self.recovery.track if self.recovery.isVisible() else None
+            self.sel_span = None
+            if prev is not None and "span" in prev:
+                self.recovery.set_track({**prev, "span": [], "regions": 0, "bad": 0})
+            self.region_bar.hide()
+            return
+        self.sel_span = regs
+        i = self.span_info(regs)
+        self.map_hint.setText(f"<span style='color:{T.SELECT}'>▢</span>&nbsp; <b>{len(regs)} region{'s' if len(regs) != 1 else ''}"
+                              "</b> · track "
+                              f"{i['track']} · blocks {i['first']:,}–{i['last']:,} · <b>{i['bad']:,}</b> still bad "
+                              f"in {i['regions']} damaged region{'s' if i['regions'] != 1 else ''}")
+        self.recover_btn.setText("Read these together…")
+        self.region_bar.show()
+        self.recover_btn.setEnabled(not self.busy and i["bad"] > 0)
+        if self.recovery.isVisible():
+            self.recovery.set_track(i)
+        elif self.in_manual() and not self.busy and i["bad"]:
+            self.open_recovery()
+
     def in_manual(self):
         return self.manual_mode.isChecked() and self.current == REREAD
 
@@ -920,7 +957,7 @@ class MainWindow(QMainWindow):
                 "budget_left": min((r["budget"] - r["passes"] for r in regs), default=0)}
 
     def show_track(self, t, auto=True):
-        self.sel_track, self.sel_region = t, None
+        self.sel_track, self.sel_region, self.sel_span = t, None, None
         self.map.select_track(t)
         i = self.track_info(t)
         self.map_hint.setText(f"<span style='color:{T.SELECT}'>▢</span>&nbsp; <b>Track {t}</b> · "
@@ -1011,10 +1048,13 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ manual recovery
     def open_recovery(self):
         r = self.sel_region
-        if (r is None and self.sel_track is None) or self.busy:
+        span = getattr(self, "sel_span", None)
+        if (r is None and self.sel_track is None and not span) or self.busy:
             return
         self.recovery.set_caps(self.summary.get("capabilities") or {})
-        if r is None:
+        if span:
+            self.recovery.set_track(self.span_info(span))
+        elif r is None:
             self.recovery.set_track(self.track_info(self.sel_track))
         else:
             self.recovery.set_region(r, self.alignment.get(f"{r['track']}:{round(r['start'])}"))

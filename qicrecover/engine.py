@@ -1228,7 +1228,93 @@ class Engine:
         return {"passes": done, "recovered": start_bad - still, "still_bad": still,
                 "quality": self.last_quality, "summary": self.summary()}
 
-    def estimate_read(self, region: Optional[int] = None, track: Optional[int] = None, passes: int = 1):
+    def _span(self, region_ids):
+        """Regions picked together (manual mode): all on one track. Returns (track, lo, hi, regions), where the
+        regions are every damaged region inside lo..hi - the pass reads them all anyway."""
+        rs = [self._region_by_id(int(i)) for i in region_ids]
+        if not rs or any(r is None for r in rs):
+            raise Interlock("a region picked no longer exists - the map was rebuilt; pick them again")
+        if len({r.track for r in rs}) != 1:
+            raise Interlock("regions read together must be on the same track")
+        t, lo, hi = rs[0].track, min(r.start for r in rs), max(r.end for r in rs)
+        inside = [r for r in self.regions if r.track == t and r.start >= lo and r.end <= hi and
+                  self._unrecovered(r) > 0]
+        return t, lo, hi, inside
+
+    def manual_span(self, regions, passes: int = 1, offset: int = 0, confirm_over_budget: bool = False):
+        """Re-read several damaged regions of one track in one pass (manual mode): from a run-up before the
+        first to past the last, in the track's own direction. Counts as one attempt for every damaged region
+        in between."""
+        self._need_cart()
+        self._check_slip_lock()
+        self._check_condition()
+        t, lo, hi, regs = self._span(regions)
+        if not regs:
+            raise Interlock("no damaged blocks left in those regions")
+        offset = int(offset)
+        if offset not in self.offsets_available():
+            raise Interlock(f"head offset {offset:+d} is not available on this drive")
+        passes = max(1, min(5, int(passes)))
+        over = [r for r in regs if r.passes + passes > r.budget]
+        if over and not confirm_over_budget:
+            raise Interlock(f"{len(over)} of the {len(regs)} regions would go over their wear budget (confirm to "
+                            "continue)")
+        d = self.cart.direction(t)
+        start_bad = sum(self._unrecovered(r) for r in regs)
+        self.stop_flag.clear()
+        self.pause_flag.clear()
+        done = 0
+        L = self.cart.track_length
+        a0 = max(self.s.end_zone_counts, lo - self.s.reread_runup_counts)
+        a1 = min(L - self.s.end_zone_counts, hi + self.s.reread_runup_counts)
+        stage, finish = ((a0, a1 + self.s.reread_margin_counts) if d == FORWARD
+                         else (a1, a0 - self.s.reread_margin_counts))
+        span = Region(id=min(r.id for r in regs), track=t, start=lo, end=hi, unrecovered=start_bad,
+                      addrs=sorted({a for r in regs for a in r.addrs}))
+        try:
+            for k in range(passes):
+                self._check_stop()
+                self._check_pause()
+                live = [r for r in regs if self._unrecovered(r) > 0]
+                if not live:
+                    break
+                self._set_state("rereading", f"manual: {len(live)} regions on track {t}")
+                self._activity("reread", f"Manual re-read: {len(live)} regions on track {t} together",
+                               f"{sum(self._unrecovered(r) for r in live):,} bad blocks, one pass {d}, head " +
+                               (f"offset {offset:+d}" if offset else "on track centre"), done=k + 1, total=passes)
+                here = self.b.position()
+                if abs(here - stage) > self.cart.counts_per_block * 4:
+                    self.ctx = {"kind": "position", "region": span, "strip": [stage, finish]}
+                    self._pass("position", t, FORWARD if stage > here else REVERSE, None, stage,
+                               reason=f"approach {len(live)} regions on track {t}")
+                before = self._snapshot()
+                self.ctx = {"kind": "reread", "region": span, "strip": [stage, finish]}
+                self._pass("reread", t, d, None, finish, reason=f"re-read {len(live)} regions together",
+                           offset=offset)
+                items = []
+                for r in live:
+                    r.passes += 1
+                    items += self._block_results(r, before, r.passes, d, offset, emit=False)
+                self._emit_results(items)
+                done += 1
+                self._save()
+        except Paused:
+            self._pause_note("Manual re-read paused between passes.")
+        except Stopped:
+            self._activity("stopped", "Stopped", "Tape stopped.")
+        except Interlock as e:
+            self._interlocked(None, e)
+        still = sum(self._unrecovered(r) for r in regs)
+        self.build_map()
+        if done:
+            self._activity("done", f"{len(regs)} regions re-read: {start_bad - still:,} of {start_bad:,} recovered",
+                           f"{still:,} still bad after {done} pass{'es' if done != 1 else ''}")
+        self._set_state("ready")
+        return {"passes": done, "recovered": start_bad - still, "still_bad": still,
+                "quality": self.last_quality, "summary": self.summary()}
+
+    def estimate_read(self, region: Optional[int] = None, track: Optional[int] = None, passes: int = 1,
+                      regions: Optional[list] = None):
         """What a manual read would cost the tape: travel (approach included), motor starts, time with rests.
         Uses the last known head position; the drive is not asked."""
         if not self.cart:
@@ -1237,8 +1323,15 @@ class Engine:
         L, cpb = self.cart.track_length, self.cart.counts_per_block
         here = self.last_pos if self.last_pos is not None else -120.0
         motions = []
-        if region is not None:
+        if regions:
+            try:
+                t, s0, s1, _ = self._span(regions)
+            except Interlock:
+                return None
+            region, r = True, Region(id=-1, track=t, start=s0, end=s1, addrs=[], unrecovered=0)
+        elif region is not None:
             r = self._region_by_id(int(region))
+        if region is not None:
             if r is None:
                 return None
             d = self.cart.direction(r.track)

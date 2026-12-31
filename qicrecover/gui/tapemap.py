@@ -24,6 +24,7 @@ class TapeMap(QWidget):
     regionSelected = Signal(dict)
     regionCleared = Signal()
     trackSelected = Signal(int)
+    multiSelected = Signal(list)       # several regions of one track (Ctrl/Shift-click), to read together
     hoverBlocks = Signal(int, int, int, object)     # track, first addr, last addr, global position
 
     def __init__(self, parent=None):
@@ -31,6 +32,7 @@ class TapeMap(QWidget):
         self.data = None
         self.head = None              # (track, pos, direction)
         self.selected = None
+        self.extra = []               # more regions picked with Ctrl/Shift-click (same track as `selected`)
         self.sel_track = None         # whole track selected (by its label)
         self.mode = "status"          # or "quality"
         self.setMouseTracking(True)
@@ -40,18 +42,40 @@ class TapeMap(QWidget):
     # ---------------- data
     def set_data(self, data):
         old = None
+        olds = self.picked() if self.extra else []
         if self.selected is not None and self.data:
             old = next((r for r in self.data["regions"] if r["id"] == self.selected), None)
         self.data = data if data and data.get("cartridge") else None
+        if olds and self.data:
+            # several regions read together: follow every one that is still damaged, and keep the group
+            ids = []
+            for o in olds:
+                ids += [r["id"] for r in self.data["regions"] if r["track"] == o["track"] and r["first_addr"] <=
+                        o["last_addr"] and r["last_addr"] >= o["first_addr"] and r["id"] not in ids]
+            self.selected, self.extra = (ids[0], ids[1:]) if ids else (None, [])
+            self.multiSelected.emit(self.picked())
+            self.updateGeometry()
+            self.update()
+            return
         if old and self.data:
             # region ids are renumbered when the map is rebuilt: follow the same stretch of tape instead
             same = [r for r in self.data["regions"] if r["track"] == old["track"]
                     and r["first_addr"] <= old["last_addr"] and r["last_addr"] >= old["first_addr"]]
             if same:
                 self.selected = same[0]["id"]
-                self.regionSelected.emit(same[0])
+                ext = []
+                for o in olds:
+                    m = [r for r in self.data["regions"] if r["track"] == o["track"] and r["first_addr"] <=
+                         o["last_addr"] and r["last_addr"] >= o["first_addr"] and r["id"] != self.selected]
+                    ext += [m[0]["id"]] if m else []
+                self.extra = ext
+                if ext:
+                    self.multiSelected.emit(self.picked())
+                else:
+                    self.regionSelected.emit(same[0])
             else:
                 self.selected = None
+                self.extra = []
                 self.regionCleared.emit()
         self.updateGeometry()
         self.update()
@@ -193,8 +217,8 @@ class TapeMap(QWidget):
                 p.setBrush(Qt.NoBrush)
                 p.drawRoundedRect(rect.adjusted(-3, -3, 3, 3), 5, 5)
         if self.data:
-            for r in self.data["regions"]:             # only the selected region is outlined
-                if r["id"] != self.selected:
+            for r in self.data["regions"]:             # only the selected region(s) are outlined
+                if r["id"] != self.selected and r["id"] not in self.extra:
                     continue
                 y = self._row_y(r["track"])
                 x0, x1 = self._x(r["start"]), self._x(r["end"])
@@ -288,8 +312,15 @@ class TapeMap(QWidget):
             return t
         return None
 
+    def picked(self):
+        if not self.data or self.selected is None:
+            return []
+        ids = [self.selected] + list(self.extra)
+        by = {r["id"]: r for r in self.data["regions"]}
+        return sorted([by[i] for i in ids if i in by], key=lambda r: r["start"])
+
     def select_track(self, t):
-        self.sel_track, self.selected = t, None
+        self.sel_track, self.selected, self.extra = t, None, []
         self.update()
 
     def mousePressEvent(self, ev):
@@ -300,6 +331,26 @@ class TapeMap(QWidget):
             return
         self.sel_track = None
         r = self._region_at(ev.position())
+        cur = self.picked()
+        if r and cur and ev.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier) and \
+                r["track"] == cur[0]["track"]:
+            ids = [x["id"] for x in cur]
+            if r["id"] in ids:
+                ids.remove(r["id"])
+            else:
+                ids.append(r["id"])
+            if not ids:
+                self.selected, self.extra = None, []
+                self.regionCleared.emit()
+            else:
+                self.selected, self.extra = ids[0], ids[1:]
+                if self.extra:
+                    self.multiSelected.emit(self.picked())
+                else:
+                    self.regionSelected.emit(self.picked()[0])
+            self.update()
+            return
+        self.extra = []
         self.selected = r["id"] if r else None
         if r:
             self.regionSelected.emit(r)

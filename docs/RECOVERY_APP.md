@@ -502,6 +502,12 @@ read it shows what was recovered, what is still bad, and the timing quality of t
 cleanly before, against their earlier read. The condition monitor works here too. Track numbers can be clicked
 outside manual mode as well: the bar under the map then offers **Read this track…**.
 
+**Regions together** (2026-12-31). In manual mode, Ctrl- or Shift-click more damaged regions on the same track
+to read them in one pass: from a run-up before the first to past the last, in the track's own direction
+(`manual_span {regions, passes, offset}`), so nearby regions cost one approach and one pass instead of one
+each. It counts as an attempt for every damaged region in between. The card shows the cost first and the
+result after, and keeps following the group as regions are recovered.
+
 **New plan from here** (2026-12-31). Also on the Gentle re-reads step: plan again from where things stand,
 manual reads included, giving every damaged region N more attempts on top of those it has had (`make_plan
 {extra: N}`), whatever its earlier budget. It unticks Manual and leaves the new plan ready for **Run plan**; tick

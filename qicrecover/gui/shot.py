@@ -167,6 +167,23 @@ def drive_screenshot(w, prefix):
         w.recovery.do_reread()
         when(idle, lambda: QTimer.singleShot(900, lambda: (shot("man_4_reread"), QApplication.instance().quit())))
 
+    # ---- several regions read together: SHOT_SCENARIO=span
+    def sp_manual():
+        w.on_next()
+        w.manual_mode.setChecked(True)
+        regs = [r for r in w.map.data["regions"] if r["unrecovered"]]
+        by = {}
+        for r in regs:
+            by.setdefault(r["track"], []).append(r)
+        t, rs = max(by.items(), key=lambda kv: len(kv[1]))
+        rs = sorted(rs, key=lambda r: r["start"])[:3]
+        w.map.selected, w.map.extra = rs[0]["id"], [r["id"] for r in rs[1:]]
+        w.map.update()
+        w.show_span(w.map.picked())
+        QTimer.singleShot(900, lambda: (shot("sp_1_picked"), w.recovery.do_reread(),
+                                        when(idle, lambda: QTimer.singleShot(900, lambda: (
+                                            shot("sp_2_result"), QApplication.instance().quit())))))
+
     # ---- manual mode and "new plan from here": SHOT_SCENARIO=replan
     def rp_setup():
         w.wp_check.setChecked(True)
@@ -182,7 +199,7 @@ def drive_screenshot(w, prefix):
         w.on_next()
         w.on_next()
         w.do_plan()
-        when(idle, lambda: QTimer.singleShot(300, rp_manual))
+        when(idle, lambda: QTimer.singleShot(300, sp_manual if scen == "span" else rp_manual))
 
     def rp_manual():
         w.on_next()
@@ -266,5 +283,5 @@ def drive_screenshot(w, prefix):
         QTimer.singleShot(800, lambda: (shot("mon_6_manual_region"), QApplication.instance().quit()))
 
     scen = os.environ.get("SHOT_SCENARIO")
-    start = {"slip": slip_setup, "manual": man_setup, "monitor": mon_setup, "now": now_setup, "replan": rp_setup}.get(scen, step_setup)
+    start = {"slip": slip_setup, "manual": man_setup, "monitor": mon_setup, "now": now_setup, "replan": rp_setup, "span": rp_setup}.get(scen, step_setup)
     when(lambda: w.conn.is_connected() and w.summary, lambda: QTimer.singleShot(300, start))

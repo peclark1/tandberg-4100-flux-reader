@@ -229,7 +229,17 @@ class RecoveryCard(Card):
         r, tr = self.region, self.track
         self.body.setVisible(r is not None or tr is not None)
         self.align_box.setVisible(tr is None)
-        if tr is not None:
+        if tr is not None and "span" in tr:
+            self.eyebrow.setText("MANUAL · REGIONS TOGETHER")
+            self.title.setText(f"{tr['regions']} region{'s' if tr['regions'] != 1 else ''} on track {tr['track']}" if tr["span"] else
+                               f"Track {tr['track']}: those regions are recovered")
+            self.info.setText(f"Blocks {tr['first']:,}–{tr['last']:,} · <b style='color:{T.BAD_FG}'>{tr['bad']:,}"
+                              f"</b> blocks still bad<br><span style='color:{T.MUTED}'>One pass from a run-up "
+                              "before the first to past the last, in the track's own direction. Counts as one "
+                              "attempt for every damaged region in between. Ctrl- or Shift-click regions on the "
+                              "same track to add or remove them.</span>")
+            self.read_hdr.setText("Read them together")
+        elif tr is not None:
             self.eyebrow.setText("MANUAL · WHOLE TRACK")
             self.title.setText(f"Track {tr['track']}")
             self.info.setText(f"<b style='color:{T.BAD_FG}'>{tr['bad']:,}</b> blocks still bad in "
@@ -251,7 +261,7 @@ class RecoveryCard(Card):
                               f"<span style='color:{T.MUTED}'>Attempts {r['passes']} of {r['budget']} · "
                               f"passed over {r.get('wear', 0)}×</span>")
             self.read_hdr.setText("Re-read")
-        mine = self.running in ("measure_alignment", "manual_reread", "manual_track")
+        mine = self.running in ("measure_alignment", "manual_reread", "manual_track", "manual_span")
         idle = not self.busy
         has = (r is not None and r.get("unrecovered", 0) > 0) or (tr is not None and tr["bad"] > 0)
         if mine and self.running == "measure_alignment":
@@ -260,12 +270,13 @@ class RecoveryCard(Card):
         else:
             self.align_btn.setText("Measure again" if self.alignment else "Measure alignment")
             self.align_btn.setEnabled(idle and r is not None)
-        if mine and self.running in ("manual_reread", "manual_track"):
+        if mine and self.running in ("manual_reread", "manual_track", "manual_span"):
             self.reread_btn.setText("Pause after this pass")
             self.reread_btn.setEnabled(True)
             set_kind(self.reread_btn, None)
         else:
-            self.reread_btn.setText("Read whole track" if tr is not None else "Re-read region")
+            self.reread_btn.setText("Re-read together" if tr is not None and "span" in tr else
+                                    "Read whole track" if tr is not None else "Re-read region")
             self.reread_btn.setEnabled(idle and has)
             set_kind(self.reread_btn, "primary")
         for wdg in (self.offset, self.passes, self.close_btn):
@@ -281,17 +292,19 @@ class RecoveryCard(Card):
 
     def request_cost(self):
         r, tr = self.region, self.track
-        if (r is None and tr is None) or not self.conn.is_connected():
+        if (r is None and tr is None) or not self.conn.is_connected() or (tr is not None and "span" in tr and
+                                                                        not tr["span"]):
             self.cost.setText("")
             return
-        args = {"track": tr["track"]} if tr is not None else {"region": r["id"]}
+        args = ({"regions": tr["span"]} if tr is not None and "span" in tr else
+                {"track": tr["track"]} if tr is not None else {"region": r["id"]})
         key = (tuple(args.items()), self.passes.value())
         self.cost_key = key
         self.conn.call("estimate_read", callback=lambda ev, key=key: self.show_cost(ev, key),
                        passes=self.passes.value(), **args)
 
     def show_cost(self, ev, key):
-        if key != getattr(self, "cost_key", None):
+        if key != getattr(self, "cost_key", None):  # noqa: SIM102
             return
         e = ev.get("result") if ev.get("ok") else None
         if not e:
@@ -372,7 +385,7 @@ class RecoveryCard(Card):
         self.run_action("measure_alignment", region=self.region["id"])
 
     def do_reread(self):
-        if self.running in ("manual_reread", "manual_track"):
+        if self.running in ("manual_reread", "manual_track", "manual_span"):
             self.conn.call("pause")
             self.reread_btn.setText("Pausing after this pass...")
             self.reread_btn.setEnabled(False)
@@ -390,8 +403,12 @@ class RecoveryCard(Card):
                     f"{n} whole-track pass{'es' if n != 1 else ''} will add wear to the whole track. Continue?") \
                     != QMessageBox.Yes:
                 return
-            self.run_action("manual_track", track=tr["track"], offset=self.offset.currentData() or 0, passes=n,
-                            confirm_over_budget=over)
+            if "span" in tr:
+                self.run_action("manual_span", regions=tr["span"], offset=self.offset.currentData() or 0,
+                                passes=n, confirm_over_budget=over)
+            else:
+                self.run_action("manual_track", track=tr["track"], offset=self.offset.currentData() or 0,
+                                passes=n, confirm_over_budget=over)
             return
         over = r["passes"] + n > r["budget"]
         if over:
