@@ -143,3 +143,19 @@ def test_replan_after_manual_reads_gives_more_attempts():
     assert left and e.make_plan(budget=1) == []          # budget used up
     steps = e.make_plan(extra=2)
     assert steps and all(r.budget == r.passes + 2 for r in e.regions)
+
+
+def test_pass_numbers_never_reused_after_a_gap():
+    """2026-12-31: a pass that failed before it was recorded left a gap; after a restart the next pass got a
+    number already in the table (UNIQUE constraint failed: passes.id)."""
+    d, e = make()
+    e.setup(True)
+    e.survey([0])
+    top = e.db.execute("select max(id) from passes").fetchone()[0]
+    e.db.execute("insert into passes(id, kind, track, direction) values (?, 'reread', 0, 'forward')", (top + 2,))
+    e.db.commit()
+    e2 = Engine(d, e.dir, settings=e.s)
+    e2.setup(True)
+    e2.survey([1])
+    ids = [r[0] for r in e2.db.execute("select id from passes order by id")]
+    assert len(ids) == len(set(ids)) and max(ids) > top + 2

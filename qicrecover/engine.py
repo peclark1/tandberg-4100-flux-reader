@@ -228,7 +228,10 @@ class Engine:
             first = by_pass[min(by_pass)]
             if len(first) >= cond.Limits.min_blocks:
                 self.survey_q[t] = cond.median(first)
-        self.pass_count = self.db.execute("select count(*) from passes").fetchone()[0]
+        # the highest pass number, not the number of passes: a pass that failed before it was recorded leaves a
+        # gap, and counting rows would then hand out a number already in use (2026-12-31, 1989 SAVSYS vol 1:
+        # "UNIQUE constraint failed: passes.id")
+        self.pass_count = self.db.execute("select coalesce(max(id), 0) from passes").fetchone()[0]
         if self.cart:
             bpt = self.cart.blocks_per_track
             self._learn_size()
@@ -1557,7 +1560,12 @@ class Engine:
             self.b.seek_track(track, offset) if offset else self.b.seek_track(track)
             self.pass_count += 1
             pid = self.pass_count
-            cap = os.path.join(self.dir, "passes", f"pass{pid:04d}_{kind}_t{track}_{direction}.cap")
+            pdir = os.path.join(self.dir, "passes")
+            used = {n[4:8] for n in os.listdir(pdir) if n.startswith("pass")} if os.path.isdir(pdir) else set()
+            while self.db.execute("select 1 from passes where id = ?", (pid,)).fetchone() or f"{pid:04d}" in used:
+                pid += 1                       # never reuse a pass number, never overwrite a capture
+            self.pass_count = pid
+            cap = os.path.join(pdir, f"pass{pid:04d}_{kind}_t{track}_{direction}.cap")
             self.b.start_capture(cap)
             if not self.b.capture_alive():
                 raise Interlock("capture is not running - tape not moved")
