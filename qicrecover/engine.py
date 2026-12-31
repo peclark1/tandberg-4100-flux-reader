@@ -714,12 +714,15 @@ class Engine:
                              "whole pass")
         return "regions", f"{len(regs)} region(s), {c['regions_travel'] / c['track_travel']:.0%} of a whole pass"
 
-    def make_plan(self, budget: Optional[int] = None):
+    def make_plan(self, budget: Optional[int] = None, extra: Optional[int] = None):
         """Gentle re-read steps. A track whose damage is spread out (many regions, or region passes that would
         cover most of the track anyway) gets whole-track passes in its own direction instead: one continuous
         read of every region at once with two motor starts, rather than a start, stop and pass back per region
         (2026-12-28: SAVSYS volume 1, track 13, 597 bad blocks along the whole track). Other tracks: region by
-        region, alternating direction where the drive can read against it."""
+        region, alternating direction where the drive can read against it.
+
+        extra: re-plan from where the work stands (e.g. after manual reads): every damaged region gets this many
+        more attempts on top of those it has already had, whatever its budget was."""
         self._need_cart()
         if budget is not None:
             self.s.wear_budget = budget
@@ -728,7 +731,7 @@ class Engine:
         whole = {}
         by_track = {}
         for r in self.regions:
-            r.budget = self.s.wear_budget
+            r.budget = r.passes + int(extra) if extra is not None else self.s.wear_budget
             if r.budget - r.passes > 0 and r.unrecovered > 0:
                 by_track.setdefault(r.track, []).append(r)
         for t, regs in sorted(by_track.items()):

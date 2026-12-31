@@ -502,6 +502,11 @@ read it shows what was recovered, what is still bad, and the timing quality of t
 cleanly before, against their earlier read. The condition monitor works here too. Track numbers can be clicked
 outside manual mode as well: the bar under the map then offers **Read this track…**.
 
+**New plan from here** (2026-12-31). Also on the Gentle re-reads step: plan again from where things stand,
+manual reads included, giving every damaged region N more attempts on top of those it has had (`make_plan
+{extra: N}`), whatever its earlier budget. It unticks Manual and leaves the new plan ready for **Run plan**; tick
+Manual again at any time to take over, and make another plan afterwards.
+
 ![First look](recovery-app/first-look.png)
 
 *First look on the simulator: 338 blocks from BOT, 16 bad in the brake-band zone.*

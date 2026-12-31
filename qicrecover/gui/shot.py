@@ -167,6 +167,30 @@ def drive_screenshot(w, prefix):
         w.recovery.do_reread()
         when(idle, lambda: QTimer.singleShot(900, lambda: (shot("man_4_reread"), QApplication.instance().quit())))
 
+    # ---- manual mode and "new plan from here": SHOT_SCENARIO=replan
+    def rp_setup():
+        w.wp_check.setChecked(True)
+        w.do_setup()
+        when(idle, lambda: QTimer.singleShot(300, rp_survey))
+
+    def rp_survey():
+        w.on_next()
+        w.run_action("survey")
+        when(lambda: idle() and w.summary.get("survey_complete"), lambda: QTimer.singleShot(300, rp_plan))
+
+    def rp_plan():
+        w.on_next()
+        w.on_next()
+        w.do_plan()
+        when(idle, lambda: QTimer.singleShot(300, rp_manual))
+
+    def rp_manual():
+        w.on_next()
+        w.manual_mode.setChecked(True)
+        QTimer.singleShot(500, lambda: (shot("rp_1_manual"), w.do_replan(),
+                                        when(idle, lambda: QTimer.singleShot(500, lambda: (
+                                            shot("rp_2_new_plan"), QApplication.instance().quit())))))
+
     # ---- the "now" bar during a survey: SHOT_SCENARIO=now
     def now_setup():
         w.wp_check.setChecked(True)
@@ -242,5 +266,5 @@ def drive_screenshot(w, prefix):
         QTimer.singleShot(800, lambda: (shot("mon_6_manual_region"), QApplication.instance().quit()))
 
     scen = os.environ.get("SHOT_SCENARIO")
-    start = {"slip": slip_setup, "manual": man_setup, "monitor": mon_setup, "now": now_setup}.get(scen, step_setup)
+    start = {"slip": slip_setup, "manual": man_setup, "monitor": mon_setup, "now": now_setup, "replan": rp_setup}.get(scen, step_setup)
     when(lambda: w.conn.is_connected() and w.summary, lambda: QTimer.singleShot(300, start))

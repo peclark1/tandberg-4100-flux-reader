@@ -131,3 +131,15 @@ def test_first_look():
     assert not e.spacing_learned                       # too short to learn the cartridge's block spacing from
     e.survey()
     assert e.summary()["survey_complete"]
+
+
+def test_replan_after_manual_reads_gives_more_attempts():
+    d, e = make()
+    e.setup(True)
+    e.survey()
+    e.make_plan(budget=1)
+    e.run_plan()
+    left = [r for r in e.regions if e._unrecovered(r)]
+    assert left and e.make_plan(budget=1) == []          # budget used up
+    steps = e.make_plan(extra=2)
+    assert steps and all(r.budget == r.passes + 2 for r in e.regions)

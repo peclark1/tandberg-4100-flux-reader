@@ -448,9 +448,29 @@ class MainWindow(QMainWindow):
         self.manual_mode = QCheckBox("Manual: I choose what to read next")
         self.manual_mode.toggled.connect(self.on_manual_mode)
         self.manual_note = label("", "muted", wrap=True, rich=True)
+        self.replan_box = QWidget()
+        rb = QVBoxLayout(self.replan_box)
+        rb.setContentsMargins(0, 6, 0, 0)
+        rb.setSpacing(6)
+        rb.addWidget(label("New plan from here", "h3"))
+        rb.addWidget(label("Plan again from where things stand now, manual reads included: every damaged region "
+                           "gets this many more attempts.", "muted", wrap=True))
+        rr = QHBoxLayout()
+        self.replan_n = QSpinBox()
+        self.replan_n.setRange(1, 10)
+        self.replan_n.setValue(2)
+        self.replan_n.setFixedWidth(72)
+        rr.addWidget(label("Attempts per region", "body"))
+        rr.addWidget(self.replan_n)
+        rr.addStretch(1)
+        rb.addLayout(rr)
+        self.replan_btn = button("Make new plan", self.do_replan)
+        rb.addWidget(self.replan_btn)
+        self.replan_lbl = label("", "body", wrap=True, rich=True)
+        rb.addWidget(self.replan_lbl)
         return self._page("Each damaged region gets a few extra passes with rests in between, never stopping or "
                           "reversing on a bad spot.", self.reread_btn, self.reread_lbl, self.manual_mode,
-                          self.manual_note)
+                          self.manual_note, self.replan_box)
 
     def page_export(self):
         self.export_btn = self._action("Write tape image and report", lambda: self.run_action("export"))
@@ -575,6 +595,7 @@ class MainWindow(QMainWindow):
             self.reread_btn.setToolTip("Manual mode: choose the next read on the map, or untick Manual")
         self.manual_note.setText("Click a damaged region or a track number on the map." if manual else "")
         self.manual_note.setVisible(manual)
+        self.replan_btn.setEnabled(not self.busy and bool(s.get("survey_complete")))
         self.now.setVisible(self.busy)
         # first look: only before the survey has started (and while its result is fresh)
         self.look_box.setVisible(not s.get("tracks_done") and not (self.busy and self.running in ("survey", "retry"))
@@ -626,6 +647,16 @@ class MainWindow(QMainWindow):
             return
         self.run_action("setup", write_protected=True)
 
+    def do_replan(self):
+        """Back to automatic with a fresh plan: Manual off, plan rebuilt from the current state."""
+        self.manual_mode.blockSignals(True)
+        self.manual_mode.setChecked(False)
+        self.manual_mode.blockSignals(False)
+        if self.recovery.isVisible():
+            self.close_recovery()
+        self.replanning = True
+        self.run_action("make_plan", extra=self.replan_n.value())
+
     def do_plan(self):
         self.conn.call("settings", min_rest_s=self.rest.value(), reverse_rest_s=self.rev_rest.value(),
                        wear_budget=self.budget.value(), vary_head_offset=self.vary_off.isChecked(),
@@ -660,6 +691,9 @@ class MainWindow(QMainWindow):
         self.conn.call(cmd, callback=lambda ev, cmd=cmd: self.on_action_done(cmd, ev), **args)
 
     def on_action_done(self, cmd, ev):
+        replan = cmd == "make_plan" and getattr(self, "replanning", False)
+        if cmd == "make_plan":
+            self.replanning = False
         self.busy = False
         self.running = None
         self.recovery.set_busy(False)
@@ -681,6 +715,13 @@ class MainWindow(QMainWindow):
                 f"<span style='color:{T.OK_FG}'>✓</span> Survey finished: {b.get('good', 0):,} good, "
                 f"{b.get('recovered', 0):,} recovered, <b>{b.get('bad', 0):,} bad</b> in {res.get('regions', 0)} "
                 "damaged regions." if res.get("survey_complete") else "Survey paused.")
+        elif ok and replan:
+            n = len(res)
+            self.replan_lbl.setText(f"<span style='color:{T.OK_FG}'>✓</span> New plan: {n} pass{'es' if n != 1 else ''}"
+                                    ". Press <b>Run plan</b> to start it; tick Manual again at any time."
+                                    if n else f"<span style='color:{T.OK_FG}'>✓</span> Nothing left to re-read.")
+            self.reread_lbl.setText("")
+            self.show_guide()
         elif ok and cmd == "make_plan":
             reg_steps = [s for s in res if s.get("kind") != "track"]
             trk_steps = [s for s in res if s.get("kind") == "track"]
