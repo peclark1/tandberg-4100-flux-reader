@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF
-from PySide6.QtWidgets import QToolTip, QWidget
+from PySide6.QtWidgets import QMenu, QToolTip, QWidget
 
 from . import theme as T
 
@@ -24,7 +24,8 @@ class TapeMap(QWidget):
     regionSelected = Signal(dict)
     regionCleared = Signal()
     trackSelected = Signal(int)
-    multiSelected = Signal(list)       # several regions of one track (Ctrl/Shift-click), to read together
+    multiSelected = Signal(list)
+    moveRequested = Signal(int, int)   # track, block: wind the tape so that block is at the head       # several regions of one track (Ctrl/Shift-click), to read together
     hoverBlocks = Signal(int, int, int, object)     # track, first addr, last addr, global position
 
     def __init__(self, parent=None):
@@ -332,6 +333,24 @@ class TapeMap(QWidget):
     def select_track(self, t):
         self.sel_track, self.selected, self.extra = t, None, []
         self.update()
+
+    def contextMenuEvent(self, ev):
+        """Right-click on a track: move the tape so the block under the pointer is at the head."""
+        if not self.data:
+            return
+        pt = ev.pos()
+        t = int((pt.y() - TOP) // self._rows()[1])
+        rows = self.data["rows"]
+        if not (0 <= t < len(rows)) or pt.x() < LEFT or (rows[t] and rows[t][0][2] == BLANK):
+            return
+        rng = self._blocks_at(t, pt.x())
+        if rng is None:
+            return
+        a = (rng[0] + rng[1]) // 2
+        m = QMenu(self)
+        act = m.addAction(f"Move the tape here: block {a:,} of track {t} to the head")
+        if m.exec(ev.globalPos()) is act:
+            self.moveRequested.emit(t, a)
 
     def mousePressEvent(self, ev):
         t = self._track_label_at(ev.position())

@@ -509,6 +509,13 @@ them in one pass: from a run-up before the first to past the last, in the track'
 each. It counts as an attempt for every damaged region in between. The card shows the cost first and the
 result after, and keeps following the group as regions are recovered.
 
+**Move tape here** (2026-12-31). Select a region and press **Move tape here**, or right-click any spot on a
+track: the tape winds so that block is at the head, in one smooth move with the capture running, and stops
+(`move_to {track, addr}`). The target comes from where the survey saw the neighbouring blocks; the log and the
+card say how far the tape coasted past it. With the cartridge out, that stretch of tape is at the front opening
+where the head touches it - to look at it or clean it. The drive rewinds the cartridge when it goes back in, so
+run Setup again afterwards (resuming in place still needs a firmware change: [ROADMAP.md](ROADMAP.md)).
+
 **New plan from here** (2026-12-31). Also on the Gentle re-reads step: plan again from where things stand,
 manual reads included, giving every damaged region N more attempts on top of those it has had (`make_plan
 {extra: N}`), whatever its earlier budget. It unticks Manual and leaves the new plan ready for **Run plan**; tick

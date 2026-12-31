@@ -19,7 +19,7 @@ re-referenced from block numbers on every pass).
 sensor → load sequence) and a way to skip its BOT move: a firmware change, so it needs a tested flash recovery
 path first (see [RECOVERY_4120.md](RECOVERY_4120.md)). Possibly a RAM patch through the service port ($C0 poke)
 instead of a flash write, if the handler checks a RAM flag. Positioning a chosen block at the head is the easy
-part: run the tape to the block and measure the coast after the stop (about 0.15 in per counter step).
+part, and it is built: **Move tape here** in the app (2026-12-31), which reports the coast after the stop.
 
 ## Pico edge-timestamp capture
 

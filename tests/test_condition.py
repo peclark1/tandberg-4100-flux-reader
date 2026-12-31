@@ -195,3 +195,14 @@ def test_no_separate_approach_when_the_head_is_already_on_the_way():
     e.manual_reread(r.id, passes=1)
     kinds = [k for (k,) in e.db.execute("select kind from passes order by id")][n0:]
     assert kinds == ["reread"], kinds
+
+
+def test_move_to_a_block():
+    d, e = make()
+    e.setup(True)
+    e.survey([0, 1])
+    target = e._seen_position(1, 700)
+    res = e.move_to(1, 700)
+    assert abs(res["position"] - target) < 200 and not d.moving()
+    res2 = e.move_to(0, 100)
+    assert res2["position"] < res["position"] and not d.moving()

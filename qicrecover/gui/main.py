@@ -87,7 +87,7 @@ def fmt_eta(seconds):
 
 
 MOTION_CMDS = {"survey", "run_plan", "retry", "manual_reread", "manual_track", "manual_span", "measure_alignment",
-               "first_look"}
+               "first_look", "move_to"}
 MANUAL_GUIDE = ("<p>Choose what to read next on the map:</p><ul style='margin-left:-20px'><li>click a damaged "
                 "region (red) to re-read it,</li><li>Shift-click another region on the same track to take every "
                 "damaged region from the first to that one, and read them in one pass (Ctrl-click adds or removes "
@@ -223,6 +223,7 @@ class MainWindow(QMainWindow):
         self.map.regionCleared.connect(self.map_hint_hide)
         self.map.trackSelected.connect(self.show_track)
         self.map.multiSelected.connect(self.show_span)
+        self.map.moveRequested.connect(self.move_to)
         self.map.hoverBlocks.connect(self.on_hover_blocks)
         mapcard.lay.addWidget(self.map, 1)
         lg = QHBoxLayout()
@@ -245,6 +246,11 @@ class MainWindow(QMainWindow):
         self.map_hint = label("", rich=True)
         self.map_hint.setStyleSheet(f"color:{T.BODY};font-size:13px")
         rb.addWidget(self.map_hint, 1)
+        self.move_btn = button("Move tape here", self.move_to_selection, name="small")
+        self.move_btn.setToolTip("Wind the tape so this spot is at the head, then stop - e.g. to take the "
+                                 "cartridge out and look at or clean it. Right-click anywhere on a track for any "
+                                 "other spot.")
+        rb.addWidget(self.move_btn)
         self.recover_btn = button("Recover this region…", self.open_recovery, name="small")
         rb.addWidget(self.recover_btn)
         self.region_bar.hide()
@@ -692,6 +698,7 @@ class MainWindow(QMainWindow):
         self.running = cmd
         self.recovery.set_busy(True, cmd)
         self.recover_btn.setEnabled(False)
+        self.move_btn.setEnabled(False)
         self.update_wizard()
         self.conn.call(cmd, callback=lambda ev, cmd=cmd: self.on_action_done(cmd, ev), **args)
 
@@ -703,6 +710,7 @@ class MainWindow(QMainWindow):
         self.running = None
         self.recovery.set_busy(False)
         self.recover_btn.setEnabled(True)
+        self.move_btn.setEnabled(True)
         self.prog.hide()
         ok = ev.get("ok")
         if not ok and ev.get("error") != "stopped":
@@ -910,6 +918,7 @@ class MainWindow(QMainWindow):
                               f"<b>{r['unrecovered']}</b> of {r['blocks']} still bad · attempts "
                               f"{r['passes']} of {r['budget']} · passed over {r.get('wear', 0)}×")
         self.recover_btn.setText("Recover this region…")
+        self.move_btn.setVisible(True)
         self.region_bar.show()
         self.recover_btn.setEnabled(not self.busy)
         if self.recovery.isVisible():
@@ -942,12 +951,24 @@ class MainWindow(QMainWindow):
                               f"{i['track']} · blocks {i['first']:,}–{i['last']:,} · <b>{i['bad']:,}</b> still bad "
                               f"in {i['regions']} damaged region{'s' if i['regions'] != 1 else ''}")
         self.recover_btn.setText("Read these together…")
+        self.move_btn.setVisible(True)
         self.region_bar.show()
         self.recover_btn.setEnabled(not self.busy and i["bad"] > 0)
         if self.recovery.isVisible():
             self.recovery.set_track(i)
         elif self.in_manual() and not self.busy and i["bad"]:
             self.open_recovery()
+
+    def move_to(self, track, addr):
+        if self.busy:
+            return
+        self.run_action("move_to", track=track, addr=addr)
+
+    def move_to_selection(self):
+        span = getattr(self, "sel_span", None)
+        r = self.sel_region or (span[0] if span else None)
+        if r is not None:
+            self.move_to(r["track"], (r["first_addr"] + r["last_addr"]) // 2)
 
     def in_manual(self):
         return self.manual_mode.isChecked() and self.current == REREAD
@@ -965,6 +986,7 @@ class MainWindow(QMainWindow):
                               + (f"<b>{i['bad']:,}</b> blocks still bad in {i['regions']} damaged region"
                                  f"{'s' if i['regions'] != 1 else ''}" if i["bad"] else "no damaged blocks left"))
         self.recover_btn.setText("Read this track…")
+        self.move_btn.setVisible(False)
         self.region_bar.show()
         self.recover_btn.setEnabled(not self.busy and i["bad"] > 0)
         if self.recovery.isVisible():

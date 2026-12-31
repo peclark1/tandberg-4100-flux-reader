@@ -858,6 +858,51 @@ class Engine:
         return self.summary()
 
     # ------------------------------------------------------------------ manual control
+    def move_to(self, track: int, addr: int):
+        """Wind the tape so that block `addr` of `track` is at the head, and stop (2026-12-31: to take the
+        cartridge out and look at, or clean, a damaged spot - with the cartridge out that stretch is at the
+        front opening, where the head touches the tape). One smooth move with the capture running; where the
+        block really is comes from where the survey saw its neighbours."""
+        self._need_cart()
+        self._check_slip_lock()
+        t, a = int(track), int(addr)
+        if not 0 <= t < self.cart.tracks:
+            raise Interlock(f"no track {t}")
+        target = self._seen_position(t, a)
+        L = self.cart.track_length
+        target = max(self.s.end_zone_counts, min(L - self.s.end_zone_counts, target))
+        self.stop_flag.clear()
+        here = self.b.position()
+        if abs(here - target) <= self.cart.counts_per_block * 2:
+            self._activity("done", f"Block {a:,} of track {t} is already at the head", "The tape was not moved.")
+            return {"position": here, "target": target, "summary": self.summary()}
+        d = FORWARD if target > here else REVERSE
+        try:
+            self._set_state("positioning", f"to block {a:,} of track {t}")
+            self._activity("position", f"Moving block {a:,} of track {t} to the head",
+                           f"One smooth move {d}, capture running")
+            self.ctx = {"kind": "position"}
+            self._pass("position", t, d, None, target, reason=f"move block {a:,} of track {t} to the head")
+        except Stopped:
+            self._activity("stopped", "Stopped", "Tape stopped.")
+            self._set_state("ready")
+            return {"stopped": True, "summary": self.summary()}
+        except Interlock as e:
+            self._interlocked(None, e)
+            self._set_state("ready")
+            return {"error": str(e), "summary": self.summary()}
+        p = self.b.position()
+        off = (p - target) * INCH_PER_COUNT
+        self.log(f"moved to block {a:,} of track {t}: counter {p:.0f}, aimed at {target:.0f} "
+                 f"({off:+.1f} in after the coast)")
+        self._set_state("ready")
+        self._activity("done", f"Block {a:,} of track {t} is at the head",
+                       f"Stopped {abs(off):.1f} in {'past' if (off > 0) == (d == FORWARD) else 'short of'} it after "
+                       "the coast. With the cartridge out, this stretch is at the front opening, where the head "
+                       "touches the tape. The drive rewinds the cartridge when it goes back in: run Setup again "
+                       "after that.")
+        return {"position": p, "target": target, "summary": self.summary()}
+
     def jog(self, direction: str, seconds: float = 0.5):
         """Short manual motion, slow if the drive can, e.g. to take up slack after a slip safety stop.
         The capture runs during the jog too (nothing moves without it); jog captures are kept, not decoded."""

@@ -167,6 +167,16 @@ def drive_screenshot(w, prefix):
         w.recovery.do_reread()
         when(idle, lambda: QTimer.singleShot(900, lambda: (shot("man_4_reread"), QApplication.instance().quit())))
 
+    # ---- move a spot to the head: SHOT_SCENARIO=move
+    def mv_go():
+        w.on_next()
+        r = max((r for r in w.map.data["regions"] if r["unrecovered"]), key=lambda r: r["start"])
+        w.map.selected = r["id"]
+        w.show_region(r)
+        w.map.update()
+        QTimer.singleShot(500, lambda: (w.move_to_selection(), when(idle, lambda: QTimer.singleShot(700, lambda: (
+            shot("mv_1_moved"), QApplication.instance().quit())))))
+
     # ---- several regions read together: SHOT_SCENARIO=span
     def sp_manual():
         w.on_next()
@@ -201,7 +211,7 @@ def drive_screenshot(w, prefix):
         w.on_next()
         w.on_next()
         w.do_plan()
-        when(idle, lambda: QTimer.singleShot(300, sp_manual if scen == "span" else rp_manual))
+        when(idle, lambda: QTimer.singleShot(300, sp_manual if scen == "span" else mv_go if scen == "move" else rp_manual))
 
     def rp_manual():
         w.on_next()
@@ -285,5 +295,5 @@ def drive_screenshot(w, prefix):
         QTimer.singleShot(800, lambda: (shot("mon_6_manual_region"), QApplication.instance().quit()))
 
     scen = os.environ.get("SHOT_SCENARIO")
-    start = {"slip": slip_setup, "manual": man_setup, "monitor": mon_setup, "now": now_setup, "replan": rp_setup, "span": rp_setup}.get(scen, step_setup)
+    start = {"slip": slip_setup, "manual": man_setup, "monitor": mon_setup, "now": now_setup, "replan": rp_setup, "span": rp_setup, "move": rp_setup}.get(scen, step_setup)
     when(lambda: w.conn.is_connected() and w.summary, lambda: QTimer.singleShot(300, start))
