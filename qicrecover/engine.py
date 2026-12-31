@@ -147,6 +147,7 @@ class Engine:
         self.last_quality = None       # last pass: quality now vs before on the blocks read cleanly both times
         self.first_look_result = None
         self.last_pos = None           # last known head position (counts), for estimates without asking the drive
+        self.coast = {}                # direction -> counts the tape runs on after a stop is asked for (learned)
         self._qmap = None              # (pass_count, data) cache for the quality layer
         self.act = {"event": "activity", "phase": "idle", "headline": "Idle", "sub": ""}
         self.motion_log = open(os.path.join(project_dir, "motion.log"), "a")
@@ -182,7 +183,7 @@ class Engine:
                 "track_cal": {str(k): v for k, v in self.track_cal.items()},
                 "fingerprint": self.fingerprint,
                 "pos_profile": self.pos_profile,
-                "condition": self.condition, "first_look": self.first_look_result,
+                "condition": self.condition, "first_look": self.first_look_result, "coast": self.coast,
                 "regions": [asdict(r) for r in self.regions]}
         with open(os.path.join(self.dir, "project.json"), "w") as f:
             json.dump(meta, f, indent=1)
@@ -209,6 +210,7 @@ class Engine:
         self.pos_profile = meta.get("pos_profile") or []
         self.regions = [Region(**r) for r in meta.get("regions", [])]
         self.condition = meta.get("condition")
+        self.coast = meta.get("coast") or {}
         self.first_look_result = meta.get("first_look")
         surv = {}
         for (track, addr, ok, bad, src, q, off, kind, pid) in self.db.execute(
@@ -1732,8 +1734,9 @@ class Engine:
                         ended = "capture died"
                         died = getattr(self.b, "capture_problem", lambda: "")() or "capture ended"
                         break
-                    if end is not None and ((direction == FORWARD and pos >= end) or
-                                            (direction == REVERSE and pos <= end)):
+                    lead = self.coast.get(direction, 0.0)     # stop this much early: the tape coasts on
+                    if end is not None and ((direction == FORWARD and pos >= end - lead) or
+                                            (direction == REVERSE and pos <= end + lead)):
                         ended = "target reached"
                         break
                     self.last_pos = pos
@@ -1754,6 +1757,13 @@ class Engine:
                 self.b.stop()
                 p1 = self.b.position()
                 self.last_pos = p1
+                if ended == "target reached" and end is not None:
+                    # how far the tape ran past the target with the lead in use: learn the coast (2026-12-31,
+                    # SLR5: 247 counts = 38 in past a "move tape here" target)
+                    past = (p1 - end) if direction == FORWARD else (end - p1)
+                    new = max(0.0, min(1500.0, self.coast.get(direction, 0.0) + past))
+                    self.coast[direction] = round(0.5 * self.coast.get(direction, 0.0) + 0.5 * new
+                                                  if direction in self.coast else new, 1)
                 cap = self.b.stop_capture()
                 self.last_motion_end = self.b.now()
                 self.last_direction = direction
