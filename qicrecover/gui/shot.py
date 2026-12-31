@@ -295,5 +295,17 @@ def drive_screenshot(w, prefix):
         QTimer.singleShot(800, lambda: (shot("mon_6_manual_region"), QApplication.instance().quit()))
 
     scen = os.environ.get("SHOT_SCENARIO")
-    start = {"slip": slip_setup, "manual": man_setup, "monitor": mon_setup, "now": now_setup, "replan": rp_setup, "span": rp_setup, "move": rp_setup}.get(scen, step_setup)
+    # ---- reopened project: tick SAFE, press Setup once - does it run? SHOT_SCENARIO=restart
+    def rs_go():
+        w.go(0)
+        QTimer.singleShot(300, lambda: (w.wp_check.click(), QTimer.singleShot(200, rs_click)))
+
+    def rs_click():
+        print("before click: busy", w.busy, "running", w.running, "enabled", w.setup_btn.isEnabled(), flush=True)
+        w.setup_btn.click()
+        print("after click: busy", w.busy, "running", w.running, flush=True)
+        QTimer.singleShot(1500, lambda: (print("later: busy", w.busy, "ready", w.summary.get("drive_ready"),
+                                               flush=True), shot("rs_1"), QApplication.instance().quit()))
+
+    start = {"slip": slip_setup, "manual": man_setup, "monitor": mon_setup, "now": now_setup, "replan": rp_setup, "span": rp_setup, "move": rp_setup, "restart": rs_go}.get(scen, step_setup)
     when(lambda: w.conn.is_connected() and w.summary, lambda: QTimer.singleShot(300, start))
