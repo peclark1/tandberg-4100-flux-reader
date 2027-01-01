@@ -543,6 +543,25 @@ lower. The weak (light) stretch on track 3 is the run-up read with the fouled he
 
 *After the read: blocks recovered, still bad, and the timing quality of the blocks read cleanly before.*
 
+## Re-read plan in sweeps along the tape (2027-01-01)
+
+The plan reads exactly what it did before (the same regions, the same number of attempts, round by round,
+never-seen stretches first in each round, the same rests and wear budget), but in an order that moves the tape
+much less:
+
+- **Nearby regions read in one pass.** Regions on the same track, read with the same head offset and closer
+  together than `merge_gap_counts` (4,000 counts, about 50 ft), become one "span" step: one run-up, one pass over
+  all of them, one stop. Every region in it counts the attempt. A region that recovers or uses its budget is
+  left out of later spans.
+- **Elevator order.** In each round, forward tracks' reads go in position order from BOT to EOT, then reverse
+  tracks' reads from EOT to BOT (starting at whichever end the head is nearer). Each read begins where the last
+  one ended, so the head is usually already "on the way" and no separate approach move is made.
+- **Whole-track passes** alternate forward and reverse, so each one starts where the previous one finished.
+
+The plan page and the log show the cost: estimated feet of tape travel and motor starts, next to what the old
+track-by-track order would have cost. On the simulator's test tape: 60 passes, about 5,350 ft and 103 starts,
+against 69 passes, 12,600 ft and 107 starts. Setting `plan_order = "track"` restores the old order.
+
 ## Export manifest (2026-12-29)
 
 Every export also writes `export/blocks.csv`: one row per tape block with its track, tape file and saved object,

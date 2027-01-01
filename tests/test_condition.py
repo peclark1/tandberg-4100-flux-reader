@@ -228,3 +228,26 @@ def test_short_move_backs_off_first():
     res = e.move_to(0, 760)
     n1 = e.db.execute("select count(*) from passes").fetchone()[0]
     assert n1 - n0 >= 2 and abs(res["position"] - res["target"]) < 200 and not d.moving()
+
+
+def test_sweep_plan_saves_travel_and_reads_everything():
+    """2027-01-01: elevator order + nearby regions merged - less travel, fewer starts, same reads."""
+    d, e = make()
+    e.setup(True)
+    e.survey()
+    e.s.whole_track = "never"
+    e.s.plan_order = "track"
+    classic = e.make_plan(budget=2)
+    e.s.plan_order = "sweep"
+    plan = e.make_plan(budget=2)
+    c0, c1 = e._plan_cost(classic), e._plan_cost(plan)
+    assert c1["feet"] < c0["feet"] and c1["starts"] < c0["starts"], (c0, c1)
+    want = sorted(st["region"] for st in classic)
+    got = sorted([st["region"] for st in plan if st["kind"] == "region"] +
+                 [x for st in plan if st["kind"] == "span" for x in st["regions"]])
+    assert got == want                                  # every attempt of every region is still there
+    rounds = [st for st in plan if st["kind"] != "track"]
+    fw = [st["start"] for st in rounds[:10] if st["direction"] == "forward"]
+    assert fw == sorted(fw) or len(fw) < 2
+    e.run_plan()
+    assert all(st["status"] != "pending" for st in e.plan) and not d.moving()

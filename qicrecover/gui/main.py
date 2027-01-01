@@ -738,7 +738,8 @@ class MainWindow(QMainWindow):
         elif ok and cmd == "make_plan":
             reg_steps = [s for s in res if s.get("kind") != "track"]
             trk_steps = [s for s in res if s.get("kind") == "track"]
-            regions = len({s["region"] for s in reg_steps})
+            regions = len({x for s in reg_steps for x in (s.get("regions") or [s.get("region")])})
+            spans = sum(1 for s in reg_steps if s.get("kind") == "span")
             offs = sorted({s.get("offset", 0) for s in reg_steps})
             parts = []
             if trk_steps:
@@ -749,11 +750,24 @@ class MainWindow(QMainWindow):
                              ", ".join(f"{t} ({html.escape(w)})" for t, w in sorted(why.items())))
             if reg_steps:
                 parts.append(f"{len(reg_steps)} region passes over {regions} regions" +
+                             (f" ({spans} of them reading nearby regions together)" if spans else "") +
                              (f", head offsets {', '.join(f'{o:+d}' if o else '0' for o in offs)}"
                               if len(offs) > 1 else ""))
-            self.plan_text.setText(
-                f"<span style='color:{T.OK_FG}'>✓</span> " + "; ".join(parts) + "."
-                if res else f"<span style='color:{T.OK_FG}'>✓</span> Nothing to re-read.")
+            base = (f"<span style='color:{T.OK_FG}'>✓</span> " + "; ".join(parts) + "."
+                    if res else f"<span style='color:{T.OK_FG}'>✓</span> Nothing to re-read.")
+            self.plan_text.setText(base)
+
+            def cost(ev, base=base):
+                c = ((ev.get("result") or {}).get("summary") or {}).get("plan_cost")
+                if not c or not res:
+                    return
+                o = c["track_order"]
+                self.plan_text.setText(
+                    base + f"<br><span style='color:{T.MUTED}'>Tape cost: about <b>{c['feet']:,} ft</b> of travel and "
+                    f"<b>{c['starts']}</b> motor starts, read in sweeps along the tape" +
+                    (f" (track by track it would be {o['feet']:,} ft, {o['starts']} starts)"
+                     if o["feet"] != c["feet"] else "") + ".</span>")
+            self.conn.call("status", callback=cost)
         elif ok and cmd == "run_plan":
             b = res.get("blocks", {})
             self.reread_lbl.setText(

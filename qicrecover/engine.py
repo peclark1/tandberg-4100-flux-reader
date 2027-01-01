@@ -74,6 +74,8 @@ class Settings:
     whole_track_tracks: str = ""      # comma-separated tracks always re-read whole (overrides "auto"/"never")
     whole_track_min_regions: int = 8  # auto: this many damaged regions on a track -> whole-track passes
     whole_track_travel_frac: float = 0.75  # auto: ... or region passes travelling this fraction of whole passes
+    plan_order: str = "sweep"         # "sweep": elevator order + nearby regions merged; "track": region by region
+    merge_gap_counts: float = 4000.0  # regions on one track closer than this are read in one pass
     condition_monitor: bool = True    # compare timing quality with earlier reads of the same blocks; pause on a drop
     condition_drop_points: float = 4.0  # a drop counts when the median falls by at least this many points...
     condition_drop_frac: float = 0.20   # ...and by at least this fraction
@@ -146,6 +148,7 @@ class Engine:
         self.condition = None          # the condition monitor's last warning (until acknowledged)
         self.last_quality = None       # last pass: quality now vs before on the blocks read cleanly both times
         self.first_look_result = None
+        self.plan_cost = None
         self.last_pos = None           # last known head position (counts), for estimates without asking the drive
         self.coast = {}                # direction -> counts the tape runs on after a stop is asked for (learned)
         self._qmap = None              # (pass_count, data) cache for the quality layer
@@ -790,13 +793,92 @@ class Engine:
         # survey) was never re-read. Now: round by round (every region's first attempt before any second one),
         # never-seen stretches first in each round, then by track and position.
         steps.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
-        plan = [st for *_, st in steps]
+        classic = [st for *_, st in steps]
+        plan = classic if self.s.plan_order != "sweep" else self._sweep_plan(steps)
+        c0 = self._plan_cost(classic)
+        c1 = self._plan_cost(plan) if plan is not classic else c0
+        self.plan_cost = {"feet": c1["feet"], "starts": c1["starts"], "passes": len(plan),
+                          "track_order": {**c0, "passes": len(classic)}}
+        if plan is not classic:
+            self.log(f"plan: {len(plan)} passes in sweep order, about {c1['feet']:,} ft of travel and {c1['starts']} "
+                     f"motor starts (region by region: {len(classic)} passes, {c0['feet']:,} ft, {c0['starts']} "
+                     "starts)")
         for t, (regs, why) in sorted(whole.items()):
             self.log(f"plan: track {t} re-read in whole passes ({why}; {sum(len(r.addrs) for r in regs)} bad blocks "
                      f"in {len(regs)} regions)")
         self.plan = plan
         self._set_state("planned")
         return plan
+
+    def _sweep_plan(self, steps):
+        """Reorder and merge the plan's steps to save tape travel and motor starts (2027-01-01), without
+        changing what is read or how often: still round by round, never-seen stretches first in each round.
+
+        Within a round, regions on the same track read with the same head offset and closer together than
+        merge_gap_counts become one pass (a span). Then the steps go in elevator order: whole-track passes
+        alternating direction, then the forward tracks' regions in position order from BOT to EOT, then the
+        reverse tracks' regions from EOT to BOT (or the other way round, whichever end the head is nearer) - so
+        each read starts where the last one ended, with no trip back."""
+        groups = {}
+        for k, prio, t, start, st in steps:
+            groups.setdefault((k, prio), []).append(st)
+        plan, head_at_bot = [], True
+        for key in sorted(groups):
+            items = groups[key]
+            whole = [st for st in items if st["kind"] == "track"]
+            regs = sorted((st for st in items if st["kind"] == "region"),
+                          key=lambda st: (st["track"], st.get("offset", 0), st["direction"], st["start"]))
+            merged = []
+            for st in regs:
+                last = merged[-1] if merged else None
+                if last and last["track"] == st["track"] and last.get("offset", 0) == st.get("offset", 0) and \
+                        last["direction"] == st["direction"] and st["start"] - last["end"] < self.s.merge_gap_counts:
+                    if last["kind"] == "region":
+                        last = dict(last, kind="span", regions=[last["region"]], region=None)
+                        merged[-1] = last
+                    last["regions"].append(st["region"])
+                    last["end"] = max(last["end"], st["end"])
+                else:
+                    merged.append(dict(st))
+            fw = [st for st in whole if st["direction"] == FORWARD]
+            rv = [st for st in whole if st["direction"] == REVERSE]
+            while fw or rv:                         # whole passes: BOT->EOT, EOT->BOT, ...
+                nxt = (fw if head_at_bot else rv) or (rv if head_at_bot else fw)
+                st = nxt.pop(0)
+                plan.append(st)
+                head_at_bot = st["direction"] == REVERSE
+            fwd = sorted((st for st in merged if st["direction"] == FORWARD), key=lambda st: st["start"])
+            rev = sorted((st for st in merged if st["direction"] == REVERSE), key=lambda st: -st["end"])
+            for part in ((fwd, rev) if head_at_bot else (rev, fwd)):
+                plan += part
+                if part:
+                    head_at_bot = part[-1]["direction"] == REVERSE
+        return plan
+
+    def _plan_cost(self, plan, pos=-120.0):
+        """Tape travel (feet) and motor starts of a plan, moving as run_plan would (no approach when the head is
+        already before a read in its direction)."""
+        L = self.cart.track_length
+        travel, starts = 0.0, 0
+        for st in plan:
+            d = st["direction"]
+            if st["kind"] == "track":
+                stage, finish = (-120.0, float(L)) if d == FORWARD else (float(L - 100), -120.0)
+                near = 2 * self.s.end_zone_counts
+            else:
+                lo = max(self.s.end_zone_counts, st["start"] - self.s.reread_runup_counts)
+                hi = min(L - self.s.end_zone_counts, st["end"] + self.s.reread_runup_counts)
+                stage, finish = ((lo, hi + self.s.reread_margin_counts) if d == FORWARD
+                                 else (hi, lo - self.s.reread_margin_counts))
+                near = self.cart.counts_per_block * 4
+            if abs(pos - stage) > near and not self._on_the_way(pos, stage, d):
+                travel += abs(stage - pos)
+                starts += 1
+                pos = stage
+            travel += abs(finish - pos)
+            starts += 1
+            pos = finish
+        return {"feet": round(travel * INCH_PER_COUNT / 12), "starts": starts}
 
     def offset_sequence(self):
         """Head offsets (in head steps) for successive re-read attempts: centre first, then either side."""
@@ -833,6 +915,23 @@ class Engine:
                                    f"one continuous pass {step['direction']} ({step.get('why', '')})",
                                    done=i + 1, total=len(self.plan))
                     self._reread_track(t, live, step["direction"])
+                    step["status"] = "done"
+                    self._save()
+                    continue
+                if step.get("kind") == "span":
+                    regs = [r for r in (self._region_by_id(x) for x in step["regions"]) if r is not None]
+                    live = [r for r in regs if self._unrecovered(r) > 0 and r.passes < r.budget]
+                    if not live:
+                        step["status"] = "skipped (recovered)" if all(self._unrecovered(r) == 0 for r in regs) \
+                            else "skipped (wear budget used)"
+                        continue
+                    t, off = step["track"], step.get("offset", 0)
+                    self._set_state("rereading", f"step {i + 1}/{len(self.plan)}: {len(live)} regions on track {t}")
+                    self._activity("reread", f"Track {t}: {len(live)} regions in one pass",
+                                   f"{sum(self._unrecovered(r) for r in live):,} bad blocks, reading {step['direction']}"
+                                   ", head " + (f"offset {off:+d}" if off else "on track centre"),
+                                   done=i + 1, total=len(self.plan))
+                    self._read_span(t, live, step["direction"], off)
                     step["status"] = "done"
                     self._save()
                     continue
@@ -1329,6 +1428,32 @@ class Engine:
                   self._unrecovered(r) > 0]
         return t, lo, hi, inside
 
+    def _read_span(self, t, live, d, offset=0):
+        """One pass over several damaged regions of track t: from a run-up before the first to past the last,
+        in direction d. Counts as one attempt for each of them."""
+        L = self.cart.track_length
+        lo, hi = min(r.start for r in live), max(r.end for r in live)
+        a0 = max(self.s.end_zone_counts, lo - self.s.reread_runup_counts)
+        a1 = min(L - self.s.end_zone_counts, hi + self.s.reread_runup_counts)
+        stage, finish = ((a0, a1 + self.s.reread_margin_counts) if d == FORWARD
+                         else (a1, a0 - self.s.reread_margin_counts))
+        span = Region(id=min(r.id for r in live), track=t, start=lo, end=hi,
+                      unrecovered=sum(self._unrecovered(r) for r in live),
+                      addrs=sorted({a for r in live for a in r.addrs}))
+        here = self.b.position()
+        if abs(here - stage) > self.cart.counts_per_block * 4 and not self._on_the_way(here, stage, d):
+            self.ctx = {"kind": "position", "region": span, "strip": [stage, finish]}
+            self._pass("position", t, FORWARD if stage > here else REVERSE, None, stage,
+                       reason=f"approach {len(live)} regions on track {t}")
+        before = self._snapshot()
+        self.ctx = {"kind": "reread", "region": span, "strip": [stage, finish]}
+        self._pass("reread", t, d, None, finish, reason=f"re-read {len(live)} regions together", offset=offset)
+        items = []
+        for r in live:
+            r.passes += 1
+            items += self._block_results(r, before, r.passes, d, offset, emit=False)
+        self._emit_results(items)
+
     def manual_span(self, regions, passes: int = 1, offset: int = 0, confirm_over_budget: bool = False):
         """Re-read several damaged regions of one track in one pass (manual mode): from a run-up before the
         first to past the last, in the track's own direction. Counts as one attempt for every damaged region
@@ -1352,13 +1477,6 @@ class Engine:
         self.stop_flag.clear()
         self.pause_flag.clear()
         done = 0
-        L = self.cart.track_length
-        a0 = max(self.s.end_zone_counts, lo - self.s.reread_runup_counts)
-        a1 = min(L - self.s.end_zone_counts, hi + self.s.reread_runup_counts)
-        stage, finish = ((a0, a1 + self.s.reread_margin_counts) if d == FORWARD
-                         else (a1, a0 - self.s.reread_margin_counts))
-        span = Region(id=min(r.id for r in regs), track=t, start=lo, end=hi, unrecovered=start_bad,
-                      addrs=sorted({a for r in regs for a in r.addrs}))
         try:
             for k in range(passes):
                 self._check_stop()
@@ -1370,21 +1488,7 @@ class Engine:
                 self._activity("reread", f"Manual re-read: {len(live)} regions on track {t} together",
                                f"{sum(self._unrecovered(r) for r in live):,} bad blocks, one pass {d}, head " +
                                (f"offset {offset:+d}" if offset else "on track centre"), done=k + 1, total=passes)
-                here = self.b.position()
-                if abs(here - stage) > self.cart.counts_per_block * 4 and \
-                        not self._on_the_way(here, stage, d):
-                    self.ctx = {"kind": "position", "region": span, "strip": [stage, finish]}
-                    self._pass("position", t, FORWARD if stage > here else REVERSE, None, stage,
-                               reason=f"approach {len(live)} regions on track {t}")
-                before = self._snapshot()
-                self.ctx = {"kind": "reread", "region": span, "strip": [stage, finish]}
-                self._pass("reread", t, d, None, finish, reason=f"re-read {len(live)} regions together",
-                           offset=offset)
-                items = []
-                for r in live:
-                    r.passes += 1
-                    items += self._block_results(r, before, r.passes, d, offset, emit=False)
-                self._emit_results(items)
+                self._read_span(t, live, d, offset)
                 done += 1
                 self._save()
         except Paused:
@@ -2065,11 +2169,12 @@ class Engine:
                     total += self.s.reverse_rest_s - self.s.min_rest_s
                 pos, last_dir = finish, st["direction"]
                 continue
-            lo = max(self.s.end_zone_counts, st["start"] - self.s.runup_counts)
-            hi = min(L - self.s.end_zone_counts, st["end"] + self.s.runup_counts)
-            stage, finish = (lo, hi + self.s.margin_counts) if st["direction"] == FORWARD else \
-                (hi, lo - self.s.margin_counts)
-            travel = abs(finish - stage) + (abs((pos if pos is not None else stage) - stage))
+            lo = max(self.s.end_zone_counts, st["start"] - self.s.reread_runup_counts)
+            hi = min(L - self.s.end_zone_counts, st["end"] + self.s.reread_runup_counts)
+            stage, finish = (lo, hi + self.s.reread_margin_counts) if st["direction"] == FORWARD else \
+                (hi, lo - self.s.reread_margin_counts)
+            p0 = pos if pos is not None else stage
+            travel = abs(finish - stage) + (0 if self._on_the_way(p0, stage, st["direction"]) else abs(p0 - stage))
             total += travel / COUNTS_PER_S + 2 * self.s.min_rest_s
             if last_dir and last_dir != st["direction"]:
                 total += self.s.reverse_rest_s - self.s.min_rest_s
@@ -2093,7 +2198,7 @@ class Engine:
                 "plan_total": len(self.plan),
                 "plan_pending": sum(1 for p in self.plan if p["status"] == "pending"),
                 "condition": self.condition if self.condition and not self.condition.get("acked") else None,
-                "first_look": self.first_look_result,
+                "first_look": self.first_look_result, "plan_cost": self.plan_cost,
                 "unrecovered": sum(1 for st in self._snapshot().values() if st == BAD)}
 
     def map_data(self, quality: bool = False):

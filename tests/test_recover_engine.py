@@ -345,13 +345,13 @@ def test_whole_track_override_and_auto():
     e.s.whole_track, e.s.whole_track_tracks = "never", str(t)
     plan = e.make_plan(budget=1)
     assert {p["track"] for p in plan if p["kind"] == "track"} == {t}
-    assert all(p["track"] != t for p in plan if p["kind"] == "region")
+    assert all(p["track"] != t for p in plan if p["kind"] in ("region", "span"))
     e.s.whole_track, e.s.whole_track_tracks, e.s.whole_track_min_regions = "auto", "", 1
     plan = e.make_plan(budget=1)
     assert all(p["kind"] == "track" for p in plan)          # every damaged track has >= 1 region
     e.s.whole_track_min_regions, e.s.whole_track_travel_frac = 10_000, 10.0
     plan = e.make_plan(budget=1)
-    assert all(p["kind"] == "region" for p in plan)
+    assert all(p["kind"] in ("region", "span") for p in plan)
 
 
 def test_stray_good_block_far_beyond_the_track_is_not_counted():

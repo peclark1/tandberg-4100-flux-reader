@@ -211,7 +211,8 @@ def drive_screenshot(w, prefix):
         w.on_next()
         w.on_next()
         w.do_plan()
-        when(idle, lambda: QTimer.singleShot(300, sp_manual if scen == "span" else mv_go if scen == "move" else rp_manual))
+        nxt = sp_manual if scen == "span" else mv_go if scen == "move" else rp_manual
+        when(idle, lambda: QTimer.singleShot(1200, lambda: (shot("rp_0_plan"), nxt())))
 
     def rp_manual():
         w.on_next()
