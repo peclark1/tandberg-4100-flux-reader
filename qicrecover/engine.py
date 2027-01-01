@@ -249,6 +249,7 @@ class Engine:
                     self.log("the damage map changed (stray block numbers no longer count): make the re-read plan "
                              "again", "warn")
         dropped = bool(self.cart) and any([self._drop_doubtful(t) for t in sorted(self.track_done)])
+        dropped = dropped or getattr(self, "far_bad_dropped", False)
         if self.cart:
             for t in sorted(self.track_done - self.track_blank):
                 if self._track_empty(t):
@@ -598,9 +599,22 @@ class Engine:
                         cur = []
                     cur.append(a)
                 groups.append(cur)
+                main = max(groups, key=len)
+                # 2027-01-01 (1989 SAVSYS vol 2): damaged blocks whose number lies far outside the track's good
+                # blocks (48,280 on track 1 and 22,055 on track 7, with 17,414 blocks per track) are reads whose
+                # block number was damaged: no such block exists, re-reads aimed at them never pass over them
+                # ("passed over 0x"), and the map pinned them to the tape's ends. Not counted either.
+                lo_m, hi_m = min(main), max(main)
+                far = [k for k, b in self.blocks.items() if k[0] == t and b["state"] == BAD and b.get("src") != "missing"
+                       and (k[1] > hi_m + self.WILD_GAP or k[1] < lo_m - self.WILD_GAP)]
+                for k in far:
+                    b = self.blocks[k]
+                    b["state"], b["doubtful"] = UNREAD, True
+                if far:
+                    out.setdefault(("bad", t), []).extend(a for _, a in far)
+                    self.far_bad_dropped = True
                 if len(groups) < 2:
                     continue
-                main = max(groups, key=len)
                 wild = [a for g in groups if g is not main and len(g) <= self.WILD_MAX for a in g]
                 if not wild:
                     continue
@@ -618,10 +632,15 @@ class Engine:
                     for tops in (self.track_top, getattr(self.b, "track_top", None)):
                         if isinstance(tops, dict) and t in tops:
                             tops[t] = base + hi
-        for t, wild in sorted(out.items()):
-            self.log(f"track {t}: good block number(s) {', '.join(map(str, wild))} lie far beyond the rest of the "
-                     "track - not counted (most likely a false CRC match)", "warn")
-        return out
+        for key, wild in sorted(out.items(), key=lambda kv: str(kv[0])):
+            if isinstance(key, tuple):
+                self.log(f"track {key[1]}: damaged block number(s) {', '.join(f'{a:,}' for a in sorted(wild))} lie "
+                         "far outside the track's blocks - not counted (the block number itself was misread; the "
+                         "reads stay in the database)", "warn")
+            else:
+                self.log(f"track {key}: good block number(s) {', '.join(map(str, wild))} lie far beyond the rest of "
+                         "the track - not counted (most likely a false CRC match)", "warn")
+        return {k: v for k, v in out.items() if not isinstance(k, tuple)}
 
     def _learn_size(self, ended_at_eot=None):
         """blocks_per_track and track_length start as estimates. Grow them to what the tape shows: the highest
@@ -651,6 +670,7 @@ class Engine:
 
     def build_map(self):
         """Group bad blocks into regions per track."""
+        self._trim_wild()
         regions = []
         old = list(self.regions)
         for t in range(self.cart.tracks if self.cart else 0):
@@ -2206,6 +2226,9 @@ class Engine:
         if not self.cart:
             return {"cartridge": None}
         snap = self._snapshot()
+        with self.blocks_lock:
+            for k in [k for k, b in self.blocks.items() if b.get("doubtful") and b["state"] == UNREAD]:
+                snap.pop(k, None)             # not real blocks (_trim_wild): not drawn
         by_track = {}
         for (tr, a) in snap:                           # one pass over the blocks, not one per track
             by_track.setdefault(tr, []).append(a)

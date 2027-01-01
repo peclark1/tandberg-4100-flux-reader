@@ -251,3 +251,21 @@ def test_sweep_plan_saves_travel_and_reads_everything():
     assert fw == sorted(fw) or len(fw) < 2
     e.run_plan()
     assert all(st["status"] != "pending" for st in e.plan) and not d.moving()
+
+
+def test_damaged_block_with_impossible_number_is_not_counted():
+    """2027-01-01, 1989 SAVSYS vol 2: failed reads numbered 48,280 (track 1) and 22,055 (track 7) on a tape of
+    17,414 blocks per track became regions pinned to the map's edge that no pass ever reached."""
+    from qicrecover.engine import BAD, UNREAD
+    d, e = make()
+    e.setup(True)
+    e.survey()
+    bpt = e.cart.blocks_per_track
+    t = 1 if 1 not in e.track_blank else 0
+    with e.blocks_lock:
+        e.blocks[(t, bpt * 3)] = {"state": BAD, "reads": 3, "fails": [], "src": "flux"}
+    e.build_map()
+    assert not any(r.track == t and bpt * 3 in r.addrs for r in e.regions)
+    assert e.blocks[(t, bpt * 3)]["state"] == UNREAD
+    rows = e.map_data()["rows"][t]
+    assert all(s + n - 1 < bpt * 2 for s, n, _ in rows)
