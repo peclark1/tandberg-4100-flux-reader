@@ -215,3 +215,16 @@ def test_seen_addr_inverts_seen_position():
     for t in (0, 1):
         for a in (50, 700, 1400):
             assert abs(e._seen_addr(t, e._seen_position(t, a) + 1) - a) <= 1
+
+
+def test_short_move_backs_off_first():
+    """2027-01-01: a move shorter than the drive's stopping distance overshoots whatever the target; the
+    tape backs off and comes at it at full speed instead."""
+    d, e = make()
+    e.setup(True)
+    e.survey([0, 1])
+    e.move_to(0, 700)
+    n0 = e.db.execute("select count(*) from passes").fetchone()[0]
+    res = e.move_to(0, 760)
+    n1 = e.db.execute("select count(*) from passes").fetchone()[0]
+    assert n1 - n0 >= 2 and abs(res["position"] - res["target"]) < 200 and not d.moving()

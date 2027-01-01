@@ -898,8 +898,12 @@ class Engine:
             self._set_state("positioning", f"to block {a:,} of track {t}")
             self._activity("position", f"Moving block {a:,} of track {t} to the head",
                            f"One smooth move {d}, capture running")
-            self.ctx = {"kind": "position"}
-            self._pass("position", t, d, None, target, reason=f"move block {a:,} of track {t} to the head")
+            for attempt in range(2):
+                self._approach(t, target, f"move block {a:,} of track {t} to the head")
+                p = self.b.position()
+                if abs(p - target) * INCH_PER_COUNT <= 12:
+                    break
+                self.log(f"move to block {a:,}: {abs(p - target) * INCH_PER_COUNT:.0f} in off - one more approach")
         except Stopped:
             self._activity("stopped", "Stopped", "Tape stopped.")
             self._set_state("ready")
@@ -914,11 +918,32 @@ class Engine:
                  f"({off:+.1f} in after the coast)")
         self._set_state("ready")
         self._activity("done", f"Block {a:,} of track {t} is at the head",
-                       f"Stopped {abs(off):.1f} in {'past' if (off > 0) == (d == FORWARD) else 'short of'} it after "
+                       f"Stopped {abs(off):.1f} in from it, on the {'EOT' if off > 0 else 'BOT'} side, after "
                        "the coast. With the cartridge out, this stretch is at the front opening, where the head "
                        "touches the tape. The drive rewinds the cartridge when it goes back in: run Setup again "
                        "after that.")
         return {"position": p, "target": target, "summary": self.summary()}
+
+    def _approach(self, t, target, reason):
+        """Get the head to `target` as closely as the drive allows. A move shorter than the drive's stopping
+        distance overshoots by most of that distance whatever the target, so when the target is that close the
+        tape first backs off far enough to come at it at full speed (2027-01-01, SLR5: stops ~420 counts =
+        65 in after the stop is asked for; a 119-count move ran 594)."""
+        L = self.cart.track_length
+        here = self.b.position()
+        d = FORWARD if target > here else REVERSE
+        room = 3 * max(150.0, self.coast.get(d, 0.0))
+        if abs(target - here) < room:
+            back = target - room if d == FORWARD else target + room
+            back = max(self.s.end_zone_counts, min(L - self.s.end_zone_counts, back))
+            if abs(back - here) > self.cart.counts_per_block * 2:
+                self.ctx = {"kind": "position"}
+                self._pass("position", t, REVERSE if d == FORWARD else FORWARD, None, back,
+                           reason=f"back off to come at the target at full speed ({reason})")
+            here = self.b.position()
+            d = FORWARD if target > here else REVERSE
+        self.ctx = {"kind": "position"}
+        self._pass("position", t, d, None, target, reason=reason)
 
     def jog(self, direction: str, seconds: float = 0.5):
         """Short manual motion, slow if the drive can, e.g. to take up slack after a slip safety stop.
@@ -1773,7 +1798,10 @@ class Engine:
                 self.b.stop()
                 p1 = self.b.position()
                 self.last_pos = p1
-                if ended == "target reached" and end is not None:
+                if ended == "target reached" and end is not None and \
+                        abs(end - p0) > 3 * max(150.0, self.coast.get(direction, 0.0)):
+                    # only from moves long enough to reach full speed: a short move runs its minimum distance
+                    # whatever the target (2027-01-01, SLR5: a 119-count move ran 594 counts)
                     # how far the tape ran past the target with the lead in use: learn the coast (2026-12-31,
                     # SLR5: 247 counts = 38 in past a "move tape here" target)
                     past = (p1 - end) if direction == FORWARD else (end - p1)
