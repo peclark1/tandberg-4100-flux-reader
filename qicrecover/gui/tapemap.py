@@ -89,8 +89,11 @@ class TapeMap(QWidget):
         r = q / ref if ref else 1.0
         return next(QColor(c) for lim, c in QSTEPS if r >= lim)
 
-    def set_head(self, track, pos, direction):
-        self.head = (track, pos, direction)
+    def set_head(self, track, pos, direction, addr=None):
+        """addr: the block at the head, when the engine knows it. The map draws blocks in the tape's nominal
+        layout, so the head is drawn at that block, not at the raw counter position (2026-12-31: on a tape whose
+        blocks sit up to ~2,000 counts from the nominal layout the head looked short of the block it was at)."""
+        self.head = (track, pos, direction, addr)
         self.update()
 
     def _n(self):
@@ -238,8 +241,10 @@ class TapeMap(QWidget):
                 p.setBrush(Qt.NoBrush)
                 p.drawRoundedRect(rect, 4, 4)
             if self.head:
-                t, pos, d = self.head
+                t, pos, d, addr = self.head
                 if 0 <= t < n:
+                    if addr is not None and 0 <= addr < c["blocks_per_track"] + 2000:
+                        pos = self._block_pos(t, addr) + c["counts_per_block"] / 2
                     x, y = self._x(pos), self._row_y(t)
                     p.setPen(QPen(QColor(T.TEXT), 2))
                     p.drawLine(QPointF(x, TOP - 6), QPointF(x, self._row_y(n - 1) + rh + 4))

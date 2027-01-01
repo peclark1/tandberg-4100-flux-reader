@@ -1114,7 +1114,7 @@ class MainWindow(QMainWindow):
             self.now.on_activity(ev)
             self.update_progress(ev)
         elif e == "head":
-            self.map.set_head(ev["track"], ev["pos"], ev.get("direction"))
+            self.map.set_head(ev["track"], ev["pos"], ev.get("direction"), ev.get("addr"))
             self.activity.on_head(ev)
             self.now.on_head(ev, ((self.map.data or {}).get("cartridge") or {}).get("track_length"))
             self.manual.set_position(ev["pos"])

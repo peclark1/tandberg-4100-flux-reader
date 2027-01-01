@@ -304,6 +304,21 @@ class Engine:
         a = int(math.floor(a))
         return a if 0 <= a < c.blocks_per_track else None
 
+    def _seen_addr(self, track, pos):
+        """The block at counter position pos, in the frame where the survey saw the blocks (the inverse of
+        _seen_position): what the map should show the head next to."""
+        a = self._addr_at(track, pos)
+        if a is None or not self.seen_at:
+            return a
+        sign = 1 if track % 2 == 0 else -1
+        for _ in range(3):
+            d = pos - self._seen_position(track, a)
+            step = int(round(sign * d / self.cart.counts_per_block))
+            if step == 0:
+                break
+            a = max(0, min(self.cart.blocks_per_track + 2000, a + step))
+        return a
+
     def _head_detail(self, track, direction, addr):
         ctx = self.ctx or {}
         kind, r = ctx.get("kind"), ctx.get("region")
@@ -936,7 +951,8 @@ class Engine:
                 self.last_motion_end = self.b.now()
                 self.last_direction = direction
                 self._motion("stop", pos=p1, why="jog done")
-                self.emit({"event": "head", "track": track, "pos": p1, "direction": None})
+                self.emit({"event": "head", "track": track, "pos": p1, "direction": None,
+                           "addr": self._seen_addr(track, p1)})
         moved = p1 - p0
         if abs(moved) < 1:
             self.log("jog: the tape did not move - probably at the end of the tape; try the other direction",
@@ -1743,7 +1759,7 @@ class Engine:
                     if time.time() - last_emit > 0.1:
                         addr = self._addr_at(track, pos)
                         ev = {"event": "head", "track": track, "pos": pos, "direction": direction, "pass": pid,
-                              "addr": addr, "detail": self._head_detail(track, direction, addr)}
+                              "addr": self._seen_addr(track, pos), "detail": self._head_detail(track, direction, addr)}
                         ctx = self.ctx or {}
                         if ctx.get("strip"):
                             r = ctx["region"]
@@ -1768,7 +1784,8 @@ class Engine:
                 self.last_motion_end = self.b.now()
                 self.last_direction = direction
                 self._motion("stop", pass_id=pid, pos=p1, why=ended)
-                self.emit({"event": "head", "track": track, "pos": p1, "direction": None, "pass": pid})
+                self.emit({"event": "head", "track": track, "pos": p1, "direction": None, "pass": pid,
+                           "addr": self._seen_addr(track, p1)})
             against = direction != self.cart.direction(track) and \
                 not self.b.capabilities().get("read_against_direction", True)
             if against:

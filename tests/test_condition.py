@@ -206,3 +206,12 @@ def test_move_to_a_block():
     assert abs(res["position"] - target) < 200 and not d.moving()
     res2 = e.move_to(0, 100)
     assert res2["position"] < res["position"] and not d.moving()
+
+
+def test_seen_addr_inverts_seen_position():
+    d, e = make()
+    e.setup(True)
+    e.survey([0, 1])
+    for t in (0, 1):
+        for a in (50, 700, 1400):
+            assert abs(e._seen_addr(t, e._seen_position(t, a) + 1) - a) <= 1
