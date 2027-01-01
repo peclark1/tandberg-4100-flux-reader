@@ -272,6 +272,15 @@ class RealDrive(DriveBackend):
 
     def prime(self):
         note = self.ensure_one_retry()
+        for _ in range(2):
+            # the first MODE SENSE after the drive is opened can report "not write-protected" for a cartridge
+            # that is set to SAFE (2026-12-29 and 2027-01-01: Setup failed once, then worked unchanged): ask again
+            # before refusing. Fail closed still: only a reply that says write-protected lets Setup go on.
+            if getattr(self, "write_protected", None) is not False:
+                break
+            time.sleep(1.0)
+            self._sg("-r", "0", "{dev}", "00", "00", "00", "00", "00", "00")      # TEST UNIT READY
+            self.read_retries()
         if getattr(self, "write_protected", None) is False:
             raise DriveError("the drive reports the cartridge is NOT write-protected: set its switch to SAFE, "
                              "reinsert it and run Setup again. The tape was not moved.")

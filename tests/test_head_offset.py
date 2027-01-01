@@ -345,6 +345,8 @@ class RetryDrive:
         from types import SimpleNamespace as NS
         assert "{dev}" in args
         self.calls.append(args[-6])
+        if args[-6] == "00":                                    # TEST UNIT READY
+            return NS(returncode=0, stderr="")
         if args[-6] == "1a":                                    # MODE SENSE(6)
             out = args[args.index("-o") + 1]
             with open(out, "wb") as f:
@@ -500,3 +502,25 @@ def test_capture_goes_to_ram_first_and_moves_into_the_project(tmp_path, monkeypa
     assert d.stop_capture() == cap
     assert os.path.getsize(cap) == int(R.SETTLE_S * 1e6) and not os.path.exists(written[0])
     assert open(cap + ".rate").read().strip() == "1000000"
+
+
+def test_prime_asks_again_when_the_first_answer_says_not_write_protected():
+    """2026-12-29 / 2027-01-01: Setup failed once with a SAFE cartridge, then worked unchanged."""
+    d = real(FakePort())
+    fake = RetryDrive(retries=1, wp=False)
+    senses = []
+
+    def sg(*args):
+        if args[-6] == "1a":
+            senses.append(1)
+            fake.wp = len(senses) > 1                  # the first answer is stale
+        return fake.sg(*args)
+    d._sg = sg
+    ran = []
+    d._sudo = lambda *cmd: (ran.append(cmd), __import__("types").SimpleNamespace(returncode=0, stderr="",
+                                                                                 stdout=""))[1]
+    try:
+        d.prime()
+    except Exception as e:                              # noqa: BLE001 - later steps need a real drive
+        assert "NOT write-protected" not in str(e)
+    assert d.write_protected is True and len(senses) >= 2
