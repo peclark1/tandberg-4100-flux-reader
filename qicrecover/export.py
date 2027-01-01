@@ -372,7 +372,13 @@ def export_project(P, passes=None, with_reverse=False, record_size="auto", log_f
                     log(f"block {a}: rebuild gives a block type the format does not use ({nb.btype}) - not used")
                     continue
                 types = collections.Counter(b.btype for b in copies)
-                if types and nb.btype != types.most_common(1)[0][0]:
+                top = types.most_common(1)[0][0] if types else None
+                if top is not None and nb.btype != top and fmt.crc_len == 2 and top >= 0xA and nb.btype in (0, 1):
+                    # the damaged copies agree on a type the format never uses - the damage itself - and the
+                    # CRC-consistent rebuild gives a real one (2026-12-31, 1989 SAVSYS vol 1: five blocks 15 -> 0)
+                    log(f"block {a}: rebuild gives block type {nb.btype} where the damaged copies showed {top}, a "
+                        "type the format does not use - accepted")
+                elif types and nb.btype != top:
                     log(f"block {a}: rebuild changes the block type ({types.most_common(1)[0][0]} -> {nb.btype}) "
                         "- not used")
                     continue
