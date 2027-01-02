@@ -42,6 +42,7 @@ class Reading:
     quality: float = -1.0       # timing-quality score 0..100 (qicflux.quality); -1 = unknown
     counter: float = float("nan")   # tachometer counter when the head was over the block (slip check)
     missing_pulses: int = 0     # flux intervals > 3 cells in this reading (dropouts / weak signal)
+    copy: Optional[dict] = None  # failed reads (real drive): the bytes themselves, for the CRC check of combined reads
 
 
 class DriveError(RuntimeError):

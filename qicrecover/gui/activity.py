@@ -226,7 +226,7 @@ class ActivityPanel(Card):
                 off = f" · offset {it['offset']:+d}" if it.get("offset") else ""
                 w = self._row("✕", T.BAD, f"{it['addr']:,}",
                               f"{it.get('missing', '?')} of {it.get('total', 512)} bytes still failing · "
-                              f"try {it['attempt']}{off}")
+                              f"try {it['attempt']}{off}" + (f" · {it['note']}" if it.get("note") else ""))
             li = QListWidgetItem()
             li.setSizeHint(w.sizeHint())
             self.feed.insertItem(0, li)

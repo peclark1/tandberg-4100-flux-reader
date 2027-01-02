@@ -543,6 +543,28 @@ lower. The weak (light) stretch on track 3 is the run-up read with the fouled he
 
 *After the read: blocks recovered, still bad, and the timing quality of the blocks read cleanly before.*
 
+## "Recovered by combining reads" is now CRC-checked (2027-01-01)
+
+On 1989 SAVSYS volume 2 the app showed every block recovered, but the export left two bad (22,822 in #RPGLIB and
+132,101 in QPDA). The app had counted a block as recovered when its failed reads broke in mostly different byte
+positions (at most 2 shared) - a hint that combining them might work, not a check. The export runs the actual
+search: it tries the plausible values of the uncertain bytes and accepts only a unique CRC-consistent block with
+expected false matches of at most 0.05. For those two the search was too wide (10,752 combinations, odds 0.16;
+and 16.8 million).
+
+Now, on the real drive:
+- every failed read keeps its bytes (payload, GCR flags, PLL-retry alternatives) in a `copies` table in
+  `project.db`;
+- when the hint says "combining might work", the engine runs the export's own search (`qicrecover/repair.py`, same
+  0.05 limit, same block-type rules). Only a block that passes is shown recovered ("reads combined, CRC checked");
+  otherwise it stays bad, marked "reads combined, but not CRC-consistent yet", and the plan keeps re-reading it;
+- projects reopened after the change are checked again. Reads made before it kept no bytes, so blocks that relied
+  on them go back to bad (the log lists them) until new reads or a clean read settle them. The export, which
+  decodes every capture, remains the final word.
+
+QIC-120 has no frame ECC (that came with QIC-525), so combining reads or a clean read are the only ways to get
+a damaged block back. The simulator keeps the old hint (it has no bytes to check).
+
 ## Re-read plan in sweeps along the tape (2027-01-01)
 
 The plan reads exactly what it did before (the same regions, the same number of attempts, round by round,

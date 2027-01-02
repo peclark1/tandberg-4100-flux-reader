@@ -340,7 +340,8 @@ class RealDrive(DriveBackend):
             self._unit = u if 8 <= u <= 64 else 0          # sixteenths of a step; 0 before a cartridge is known
         # read_against_direction: on 2026-12-27 every pass that ran against track 1's recording direction decoded
         # 0 blocks, so re-reads go in the track's own direction only
-        caps = {"jog": True, "slow_jog": False, "slip_check": True, "read_against_direction": False}
+        caps = {"jog": True, "slow_jog": False, "slip_check": True, "read_against_direction": False,
+                "verify_combined": True}
         if self._unit:
             caps.update(head_offset_steps=OFFSET_LIMIT, head_offset_step=2, head_offset_unit="unit",
                         head_offset_unit_steps=self._unit / 16)
@@ -633,12 +634,18 @@ class RealDrive(DriveBackend):
                     self.index_note = (self.index_note + "; " if self.index_note else "") + (
                         f"counter re-reference refused: shift {new_cal - self._cal(track):+.0f} counts")
         out = []
+        base = self.track_base.get(track, 0)
         for i, b in enumerate(blocks):
             bad = [i for i, m in enumerate(b.mask) if m] if not b.crc_ok else []
             c = float("nan") if counter is None else float(counter[i] - self._cal(track))
+            # a failed read keeps its bytes: the engine checks combined reads with the export's CRC search
+            # (2027-01-01: two blocks shown as "recovered, reads combined" did not survive the export)
+            cp = None if b.crc_ok or not b.payload else {
+                "tape_addr": base + b.addr, "payload": bytes(b.payload), "mask": bytes(b.mask),
+                "alt": [(bytes(p), bytes(m)) for p, m in (b.alt or [])], "crc_kx": tuple(b.crc_kx)}
             out.append(Reading(track=track, addr=b.addr, position=c, ok=bool(b.crc_ok),
                                bad_bytes=bad or ([] if b.crc_ok else list(range(16))), source=b.source,
-                               quality=float(b.quality), missing_pulses=int(b.violations), counter=c))
+                               quality=float(b.quality), missing_pulses=int(b.violations), counter=c, copy=cp))
         return out
 
     def _block_counters(self, capture, blocks, rev):

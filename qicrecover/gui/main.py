@@ -1191,8 +1191,11 @@ class MainWindow(QMainWindow):
               "&nbsp;</span>")
         if state == "bad":
             st += f"&nbsp; {i['missing']} of {i['total']} bytes still failing"
+            if i.get("src") == "unverified":
+                st += (f"<br><span style='color:{T.MUTED};font-size:11px'>The damaged bytes differ between reads, but "
+                       "no combination passes the CRC check (as the export does it) yet.</span>")
         elif state == "recovered":
-            st += f"&nbsp; {how}"
+            st += f"&nbsp; {how}" + (", CRC checked" if i.get("verify") else "")
         lines.append(st)
         r = self.map.region_for(i["track"], i["addr"])
         if r:

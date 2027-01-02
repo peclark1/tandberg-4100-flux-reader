@@ -10,6 +10,7 @@ All tape motion goes through Engine._pass(), which enforces:
 """
 from __future__ import annotations
 
+import collections
 import json
 import math
 import os
@@ -143,6 +144,7 @@ class Engine:
         self.alignment = {}            # "track:start" -> last alignment result for that region
         self.last_readings = []
         self.ctx = None
+        self.copies = {}               # (track, addr) -> failed reads' bytes (real drive), for _check_combined
         self.qhist = {}                # (track, addr) -> [first, latest] timing quality of clean reads at offset 0
         self.survey_q = {}             # track -> median timing quality of its survey pass (condition monitor)
         self.condition = None          # the condition monitor's last warning (until acknowledged)
@@ -173,6 +175,10 @@ class Engine:
         if "counter" not in rcols:
             c.execute("alter table readings add column counter real")
         c.execute("create index if not exists readings_block on readings(track, addr)")
+        # 2027-01-01: the bytes of every failed read, so combined reads can be checked by CRC like the export does
+        c.execute("create table if not exists copies(pass_id int, track int, addr int, tape_addr int, payload blob,"
+                  " mask blob, alt text, crc_k int, crc_x int, source text)")
+        c.execute("create index if not exists copies_block on copies(track, addr)")
         c.commit()
 
     def _save(self):
@@ -215,6 +221,14 @@ class Engine:
         self.condition = meta.get("condition")
         self.coast = meta.get("coast") or {}
         self.first_look_result = meta.get("first_look")
+        self.copies = {}
+        for (pid, track, addr, ta, pl, mk, alt, ck, cx, src) in self.db.execute(
+                "select pass_id, track, addr, tape_addr, payload, mask, alt, crc_k, crc_x, source from copies "
+                "order by rowid"):
+            self.copies.setdefault((track, addr), []).append(
+                {"pass": pid, "tape_addr": ta, "payload": bytes(pl), "mask": bytes(mk), "crc_kx": (ck, cx),
+                 "alt": [(bytes.fromhex(p), bytes.fromhex(m)) for p, m in json.loads(alt or "[]")],
+                 "source": src})
         surv = {}
         for (track, addr, ok, bad, src, q, off, kind, pid) in self.db.execute(
                 "select r.track, r.addr, r.ok, r.bad, r.source, coalesce(r.quality, -1), "
@@ -250,6 +264,13 @@ class Engine:
                              "again", "warn")
         dropped = bool(self.cart) and any([self._drop_doubtful(t) for t in sorted(self.track_done)])
         dropped = dropped or getattr(self, "far_bad_dropped", False)
+        unv = [k for k, b in self.blocks.items() if b.get("src") == "unverified"]
+        if unv:
+            self.log(f"{len(unv)} block(s) shown before as recovered by combining reads do not pass the CRC check "
+                     "the export uses: " + ", ".join(f"track {t} block {a:,}" for t, a in sorted(unv)[:8]) +
+                     " - back to bad (re-read them; one clean read or more damaged reads can settle it)", "warn")
+            if any(not any(r.track == t and a in r.addrs for r in self.regions) for t, a in unv):
+                dropped = True
         if self.cart:
             for t in sorted(self.track_done - self.track_blank):
                 if self._track_empty(t):
@@ -257,7 +278,7 @@ class Engine:
                     self.track_blank.update(range(t, self.cart.tracks))
                     break
         if dropped:
-            if self.regions:
+            if self.regions or unv:
                 self.build_map()
                 if self.plan:
                     self.plan = []
@@ -383,10 +404,64 @@ class Engine:
             b["src"] = src
             return
         b["fails"].append(set(bad))
+        if b["state"] == RECOVERED and b.get("src") != "multipass":
+            return
         if len(b["fails"]) >= 2 and len(set.intersection(*b["fails"])) <= self.s.multipass_max_shared:
-            b["state"], b["src"] = RECOVERED, "multipass"
+            # the damaged bytes differ between reads, so combining them may work. On the real drive that is only
+            # a hint: the block counts as recovered once the export's own CRC search finds exactly one answer
+            # with small odds of a false match (2027-01-01, 1989 SAVSYS vol 2: blocks 22,822 and 132,101 were
+            # shown "recovered, reads combined" here, and the export left both bad)
+            if self._verifies():
+                info = self._check_combined(track, addr)
+                b["verify"] = info or "combined reads do not pass the CRC check yet"
+                if info:
+                    b["state"], b["src"] = RECOVERED, "multipass"
+                else:
+                    b["state"], b["src"] = BAD, "unverified"
+            else:
+                b["state"], b["src"] = RECOVERED, "multipass"
         elif b["state"] != RECOVERED:
             b["state"] = BAD
+
+    def _verifies(self):
+        if getattr(self, "_verify_cap", None) is None:
+            try:
+                self._verify_cap = bool(self.b.capabilities().get("verify_combined", False))
+            except Exception:
+                self._verify_cap = False
+        return self._verify_cap
+
+    def _check_combined(self, track, addr):
+        """The export's CRC search (qicrecover.repair) over this block's stored failed reads. Returns a
+        description when it finds exactly one CRC-consistent block with expected false matches <= 0.05 and a
+        block type the format uses (the export's rules), else None. Reads made before 2027-01-01 kept no bytes,
+        so such blocks stay bad until new reads come in (the export, which decodes every capture, decides)."""
+        from types import SimpleNamespace
+        from qicflux import formats as F
+        from .repair import repair
+        cps = self.copies.get((track, addr)) or []
+        if len(cps) < 2:
+            return None
+        fmt = {"QIC-120": F.QIC120, "QIC-150": F.QIC150, "QIC-525": F.QIC525}.get(
+            self.cart.format if self.cart else "QIC-120", F.QIC120)
+        objs = [SimpleNamespace(payload=c["payload"], mask=c["mask"], alt=list(c["alt"]), crc_kx=c["crc_kx"],
+                                notes=[f"pass {c['pass']}"], source=c.get("source") or "flux") for c in cps]
+        tape_addr = collections.Counter(c["tape_addr"] for c in cps).most_common(1)[0][0]
+        try:
+            r = repair(tape_addr, objs, fmt, track, 0.05, log=lambda *a: None)
+        except Exception as e:                    # a check that fails leaves the block bad, never recovered
+            self.log(f"track {track} block {addr}: CRC check of combined reads failed ({e})", "warn")
+            return None
+        if not r:
+            return None
+        payload, info = r
+        hb = fmt.data_len
+        t_new = payload[hb + 1] >> 4
+        if fmt.crc_len == 2 and t_new >= 0xA:
+            top = collections.Counter(o.payload[hb + 1] >> 4 for o in objs).most_common(1)[0][0]
+            if not (top >= 0xA and t_new in (0, 1)):
+                return None
+        return info
 
     # ------------------------------------------------------------------ actions
     def setup(self, write_protected: bool):
@@ -1174,6 +1249,7 @@ class Engine:
         region = next((r.id for r in self.regions if r.track == track and best in r.addrs), None)
         return {"track": track, "addr": best, "range": [a0, a1], "range_counts": counts, "state": state,
                 "src": src, "missing": missing, "total": self.cart.block_bytes if self.cart else 512,
+                "verify": (self.blocks.get((track, best)) or {}).get("verify"),
                 "reads": reads, "region": region}
 
     # ------------------------------------------------------------------ manual recovery
@@ -1774,11 +1850,13 @@ class Engine:
                 b = self.blocks.get((r.track, a), {})
                 st = b.get("state")
                 if st in (GOOD, RECOVERED):
-                    how = {"multipass": f"combined {len(b['fails'])} damaged reads",
+                    how = {"multipass": f"combined {len(b['fails'])} damaged reads" +
+                                        (", CRC checked" if b.get("verify") else ""),
                            "dpll-retry": "tracking-PLL retry", "flux": "clean read"}.get(b.get("src"), b.get("src"))
                     if offset:
                         how = f"head offset {offset:+d}, {how}"
-                    short = {"multipass": f"{len(b['fails'])} reads combined", "dpll-retry": "PLL retry",
+                    short = {"multipass": f"{len(b['fails'])} reads combined" +
+                                          (", CRC checked" if b.get("verify") else ""), "dpll-retry": "PLL retry",
                              "flux": "clean read"}.get(b.get("src"), b.get("src"))
                     items.append({"kind": "block", "track": r.track, "addr": a, "attempt": attempt,
                                   "ok": True, "how": short, "offset": offset,
@@ -1786,8 +1864,10 @@ class Engine:
                 else:
                     fails = b.get("fails") or [set()]
                     missing = len(set.intersection(*fails))
+                    uv = b.get("src") == "unverified"
                     items.append({"kind": "block", "track": r.track, "addr": a, "attempt": attempt, "ok": False,
                                   "missing": missing, "total": self.cart.block_bytes, "offset": offset,
+                                  "note": "reads combined, but not CRC-consistent yet" if uv else "",
                                   "text": f"Block {a:,}: {missing} of {self.cart.block_bytes} bytes still "
                                           f"failing after attempt {attempt}" +
                                           (f" (head offset {offset:+d})" if offset else "")})
@@ -1949,9 +2029,20 @@ class Engine:
             else:
                 self.emit({"event": "detail", "text": "Tape stopped - decoding the capture..."})
                 rds = self._decode(cap)
+            cprows = []
+            for rd in rds:
+                cp = getattr(rd, "copy", None)
+                if cp and not rd.ok:
+                    self.copies.setdefault((rd.track, rd.addr), []).append(dict(cp, **{"pass": pid}))
+                    cprows.append((pid, rd.track, rd.addr, cp["tape_addr"], cp["payload"], cp["mask"],
+                                   json.dumps([(p.hex(), m.hex()) for p, m in cp["alt"]]), int(cp["crc_kx"][0]),
+                                   int(cp["crc_kx"][1]), rd.source))
             for rd in rds:
                 self._merge(rd.track, rd.addr, rd.ok, rd.bad_bytes, rd.source)
             with self.db_lock:
+                if cprows:
+                    self.db.executemany("insert into copies(pass_id, track, addr, tape_addr, payload, mask, alt, "
+                                        "crc_k, crc_x, source) values(?,?,?,?,?,?,?,?,?,?)", cprows)
                 self.db.execute("insert into passes(id, kind, track, direction, start_pos, end_pos, t0, t1, capture,"
                                 " result, note, head_offset) values(?,?,?,?,?,?,?,?,?,?,?,?)",
                                 (pid, kind, track, direction, p0, p1, t0, self.b.now(), cap,
